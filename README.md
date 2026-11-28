@@ -20,15 +20,19 @@ Ayrıntılar, ablasyonlar ve tüm tablolar: [docs/deney_notlari.md](docs/deney_n
 | Hedef | Ölçüt | Sonuç |
 |---|---|---|
 | H1 veri | ≥ 3.000 kırpıntı, %70/15/15 | 64.473 kırpıntı (DUT, FBD-SV-2024, Mendeley); video / benzerlik grubu bazında bölüm |
-| H2 aday üretimi | sade arka planda ≥ %90 yakalama, ≤ 20 aday/kare | DUT val sade arka plan %92,3; takip videoları sade %100 |
+| H2 aday üretimi | test videolarındaki drone'ların ≥ %90'ı adayla yakalanır, ≤ 20 aday/kare | **Kısmen.** Gökyüzü önünde (sade arka plan) %92,3 (DUT val), takip videolarında %98–100; tüm drone'lar için %60,8 (DUT val). Bina / ağaç önündeki drone'lar hedefi düşürüyor. 19,1 aday/kare |
 | H3 hafif CNN | drone F1 ≥ 0,90, model < 10 MB | drone F1 0,905 (3 sınıf), 0,59 MB |
 | H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); YOLO11n doğrulukta önde (aşağıda) |
+| H5 çözümleme, demo | hata türleri, demo videosu, yeniden üretilebilir depo | [hata çözümlemesi](docs/figures/hata_cozumlemesi.md), `scripts/demo.py` / `demo.bat`, bu depo |
 
-**YOLO11n ile karşılaştırma** (aynı veri ve bölümlerle eğitildi, aynı eşleşme kuralıyla ölçüldü):
+**YOLO11n ile karşılaştırma** (aynı veri ve bölümlerle eğitildi, aynı eşleşme kuralıyla ölçüldü). Eşleşme kuralı:
+IoU > 0,1 ya da bir kutunun merkezi diğerinin içinde ve uzun kenar oranı ≤ 4. Bizim kutular aday bileşeninden geldiği için
+sıkı değil; IoU ≥ 0,5 satırı bu farkı gösteriyor.
 
 | Ölçüt | Bizim sistem | YOLO11n |
 |---|---|---|
 | DUT test drone duyarlılığı (< 32 px) | 0,553 (0,668) | **0,908 (0,885)** |
+| DUT test duyarlılığı, IoU ≥ 0,5 ile | 0,406 | **0,886** |
 | Takip videoları: duyarlılık / kare başına yanlış alarm (hareket + zamansal) | 0,650 / 0,096 | **0,774 / 0,089** |
 | Kuş videoları (drone yok): yanlış alarm / dk | 34,7 | **0** |
 | CPU FPS (4 / 1 iş parçacığı) | 48 / **33** | **56** / 20 |
@@ -58,13 +62,20 @@ Eğitilmiş model depoda: `models/cnn3mb/` (`best.pt` ve `model.onnx`).
 
 ```powershell
 python tests/test_synthetic.py                                      # yapay gökyüzü videosunda duman testi
-python scripts/demo.py --input video.mp4 --out outputs/demo/cikti.mp4 --panels
+python scripts/demo.py                                              # dosya seçme penceresi, canlı izleme (ya da demo.bat'a çift tıklayın)
+python scripts/demo.py --input video.mp4 --show --panels            # belirli bir video, canlı
+python scripts/demo.py --input video.mp4 --out outputs/demo/cikti.mp4 --panels   # açıklamalı video kaydet
 python scripts/demo.py --camera 0 --show                            # web kamerası, q ile çık
 python scripts/run_candidates.py --input resim.jpg --show --debug   # yalnız aday aşaması, ara çıktılarla
 ```
 
 Demo çizimleri: gri aday, mavi CNN'in kuş dediği aday, sarı onaysız drone, kırmızı onaylı drone, yeşil yer gerçeği.
 `--panels` sağda gökyüzü maskesini, top-hat yanıtını ve kare farkını gösterir. Ayarlar `configs/default.yaml` dosyasında.
+Canlı pencere tuşları: boşluk duraklat, `p` paneller, `o` başka dosya, `r` baştan, `f` tam ekran, `q` çık.
+
+Kendi videonuzda en iyi sonuç için: sabit kamera (tripod), drone gökyüzü önünde. Hareket koşulunun eşiği (0,75) DUT
+videolarında seçildi; elde çekilmiş videoda gerçek drone'u eliyorsa `--motion-min -1` ile kapatılabilir. Bina / ağaç önündeki
+drone'lar bu sistemin bilinen sınırıdır.
 
 ## Veri
 
@@ -130,6 +141,7 @@ src/drone/    kütüphane kodu
   datasets.py     DUT, FBD-SV-2024 okuyucuları
   evaluate.py     boyuta ve arka plana göre yakalama oranı
 scripts/      çalıştırılabilir betikler (veri hazırlama, eğitim, değerlendirme, demo)
+demo.bat      Windows'ta çift tıklayınca demo (dosya seçme penceresi)
 docs/         deney notları ve grafikler
 tests/        duman testi
 data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
@@ -148,4 +160,5 @@ data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
 | Görüntü piramidi | 12 |
 | Hafif CNN, dropout, veri artırma, erken durdurma | Derin Öğrenmeye Giriş |
 
-Kamera hareketi telafisi (ORB + RANSAC homografi, `motion.compensate`) ders kapsamı dışında, isteğe bağlı bir ektir.
+Kamera hareketi telafisi (ORB + RANSAC homografi, `configs/default.yaml` içinde `motion.compensate`) ders kapsamı dışında,
+isteğe bağlı bir ektir; varsayılan olarak kapalı.

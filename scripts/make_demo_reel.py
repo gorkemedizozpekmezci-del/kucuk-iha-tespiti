@@ -8,6 +8,7 @@
 Gerekli: PATH'te ffmpeg.
 Çıktı: outputs/demo/demo.mp4
 """
+import argparse
 import json
 import shutil
 import subprocess
@@ -63,6 +64,7 @@ def write_still(path, img, seconds):
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg bulunamadı (PATH)")
     clips = [(DEMO / f, t, s) for f, t, s in CLIPS if (DEMO / f).exists()]

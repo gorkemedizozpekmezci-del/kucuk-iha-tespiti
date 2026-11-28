@@ -7,6 +7,7 @@
 
 Hız değerleri bench_pipeline.py / bench_yolo.py çıktılarından (deney notlarındaki tablo) elle girilmiştir.
 """
+import argparse
 import json
 from pathlib import Path
 
@@ -117,6 +118,7 @@ def speed():
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     plt.rcParams["font.family"] = "DejaVu Sans"
     recall_by_size()

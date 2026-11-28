@@ -1,6 +1,6 @@
-"""Demo: bir video üzerinde uçtan uca tespit, açıklamalı çıktı videosu (H5).
+"""Demo: bir video üzerinde uçtan uca tespit, açıklamalı çıktı (H5).
 
-Kaynaklar (biri seçilir):
+Kaynaklar (biri seçilir; hiçbiri verilmezse dosya seçme penceresi açılır):
   --input  video dosyası, görüntü klasörü ya da tek görüntü
   --camera kamera numarası (ör. 0)
   --dut    DUT takip videosu adı (ör. video13); yer gerçeği yeşil çizilir
@@ -12,12 +12,18 @@ Kaynaklar (biri seçilir):
   sarı         : drone tespiti (henüz onaylanmamış)
   kırmızı      : onaylanmış drone tespiti (hareket koşulu + zamansal doğrulama)
   yeşil        : yer gerçeği (veri seti girişlerinde)
-Sol üstte aşama süreleri ve FPS (yalnız tespit hattı; okuma ve çizim hariç).
+Alttaki şeritte aşama süreleri ve FPS (yalnız tespit hattı; okuma ve çizim hariç).
 --panels ile sağda ara çıktılar gösterilir: gökyüzü maskesi, top-hat yanıtı, kare farkı.
 
+Canlı pencere tuşları (--show ya da dosya seçme penceresiyle açıldığında):
+  boşluk: duraklat / sürdür    p: ara çıktı panelleri    o: başka dosya aç
+  r: baştan oynat              f: tam ekran              q / Esc: çık
+Video, kaynağın kendi hızından hızlı oynatılmaz.
+
 Örnekler:
+  python scripts/demo.py                                   # dosya seç, canlı izle
+  python scripts/demo.py --input video.mp4 --show --panels
   python scripts/demo.py --dut video13 --out outputs/demo/video13.mp4
-  python scripts/demo.py --fbd <video> --out outputs/demo/kus.mp4 --panels
   python scripts/demo.py --camera 0 --show
 """
 import argparse
@@ -36,44 +42,83 @@ from drone.detector import Detector  # noqa: E402
 from drone.temporal import TemporalFilter  # noqa: E402
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
+VID_EXT = {".mp4", ".avi", ".mov", ".mkv", ".wmv", ".m4v", ".webm", ".mpg", ".mpeg"}
+WINDOW = "drone demo"
 
 
-def frames_from(args):
-    """(kare, drone kutuları, kuş kutuları) üretir."""
-    if args.dut:
-        from drone.datasets import dut_tracking
-        for i, (p, gts) in enumerate(dut_tracking(args.dut)):
-            if args.max_frames and i >= args.max_frames:
+def pick_file(initial_dir=None):
+    """Dosya seçme penceresi (tkinter, Python ile gelir). İptal edilirse None."""
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    pat = " ".join(f"*{e}" for e in sorted(VID_EXT | IMG_EXT))
+    path = filedialog.askopenfilename(
+        parent=root, title="Video ya da görüntü seçin", initialdir=initial_dir or str(Path.home()),
+        filetypes=[("Video / görüntü", pat), ("Tüm dosyalar", "*.*")])
+    root.destroy()
+    return path or None
+
+
+class Source:
+    """Kareleri (kare, drone kutuları, kuş kutuları) olarak verir; fps = kaynağın oynatma hızı."""
+
+    def __init__(self, args, kind, value):
+        self.kind, self.value, self.max_frames = kind, value, args.max_frames
+        self.fps = args.fps
+        self.cap = None
+        if kind == "camera":
+            self.cap = cv2.VideoCapture(value)
+        elif kind == "input":
+            p = Path(value)
+            if not p.exists():
+                sys.exit(f"dosya bulunamadı: {p}")
+            if not (p.is_dir() or p.suffix.lower() in IMG_EXT):
+                self.cap = cv2.VideoCapture(str(p))
+                if not self.cap.isOpened():
+                    sys.exit(f"video açılamadı: {p}")
+                fps = self.cap.get(cv2.CAP_PROP_FPS)
+                if 1 <= fps <= 120:
+                    self.fps = fps
+        self.name = Path(str(value)).name if kind == "input" else f"{kind} {value}"
+
+    def __iter__(self):
+        for i, item in enumerate(self._frames()):
+            if self.max_frames and i >= self.max_frames:
                 break
-            yield cv2.imread(str(p)), gts, []
-        return
-    if args.fbd:
-        from drone.datasets import fbd_frames
-        for i, frame, birds in fbd_frames(args.fbd, "val"):
-            if args.max_frames and i >= args.max_frames:
-                break
-            yield frame, [], birds
-        return
-    if args.camera is not None:
-        cap = cv2.VideoCapture(args.camera)
-    else:
-        p = Path(args.input)
-        if p.is_dir() or p.suffix.lower() in IMG_EXT:
+            if item[0] is None:
+                continue
+            yield item
+
+    def _frames(self):
+        if self.kind == "dut":
+            from drone.datasets import dut_tracking
+            for p, gts in dut_tracking(self.value):
+                yield cv2.imread(str(p)), gts, []
+            return
+        if self.kind == "fbd":
+            from drone.datasets import fbd_frames
+            for _, frame, birds in fbd_frames(self.value, "val"):
+                yield frame, [], birds
+            return
+        if self.cap is None:  # görüntü ya da görüntü klasörü
+            p = Path(self.value)
             files = sorted(f for f in p.iterdir() if f.suffix.lower() in IMG_EXT) if p.is_dir() else [p]
-            for i, f in enumerate(files):
-                if args.max_frames and i >= args.max_frames:
-                    break
+            for f in files:
                 yield cv2.imread(str(f)), [], []
             return
-        cap = cv2.VideoCapture(str(p))
-    i = 0
-    while True:
-        ok, frame = cap.read()
-        if not ok or (args.max_frames and i >= args.max_frames):
-            break
-        yield frame, [], []
-        i += 1
-    cap.release()
+        if self.kind == "input":
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        while True:
+            ok, frame = self.cap.read()
+            if not ok:
+                break
+            yield frame, [], []
+
+    def close(self):
+        if self.cap is not None:
+            self.cap.release()
 
 
 def rect(img, box, color, t=1):
@@ -81,9 +126,9 @@ def rect(img, box, color, t=1):
     cv2.rectangle(img, (x, y), (x + w, y + h), color, t, cv2.LINE_AA)
 
 
-def label(img, text, org, color, scale=0.5):
-    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 3, cv2.LINE_AA)
-    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
+def label(img, text, org, color, scale=0.5, t=1):
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 2 * t + 2, cv2.LINE_AA)
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, t, cv2.LINE_AA)
 
 
 def side_panels(det, prev_gray, height):
@@ -108,9 +153,157 @@ def side_panels(det, prev_gray, height):
     return col
 
 
+def add_strip(vis, lines):
+    """Bilgi satırları görüntünün altındaki ayrı şeritte: gökyüzündeki hedefin üstünü örtmesin."""
+    strip = np.full((22 * len(lines) + 12, vis.shape[1], 3), 24, np.uint8)
+    for i, t in enumerate(lines):
+        cv2.putText(strip, t, (8, 22 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 235, 235), 1, cv2.LINE_AA)
+    return np.vstack([vis, strip])
+
+
+def banner(vis, text):
+    """Görüntünün ortasına yarı saydam uyarı bandı (duraklatıldı, video bitti)."""
+    out = vis.copy()
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+    y = vis.shape[0] // 2
+    out[y - th - 16:y + 16] = (out[y - th - 16:y + 16] * 0.35).astype(np.uint8)
+    cv2.putText(out, text, ((vis.shape[1] - tw) // 2, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
+    return out
+
+
+def render(frame, det, dets, probs, boxes, confirmed, gts, birds, bird_idx):
+    vis = frame.copy()
+    lw = max(1, round(frame.shape[1] / 960))
+    for b, p in zip(boxes, probs):
+        is_bird = bird_idx is not None and int(np.argmax(p)) == bird_idx
+        rect(vis, b, (255, 160, 0) if is_bird else (150, 150, 150), lw)
+    for g in gts:
+        rect(vis, g, (0, 200, 0), lw)
+    for b in birds:
+        rect(vis, b, (255, 80, 0), lw)
+    conf_set = {tuple(b) for b, _ in confirmed}
+    for d in dets:
+        onay = tuple(d.box) in conf_set
+        col = (0, 0, 255) if onay else (0, 220, 255)
+        rect(vis, d.box, col, 2 * lw + (1 if onay else 0))
+        label(vis, f"drone {d.prob:.2f}", (int(d.box[0]), max(int(d.box[1]) - 6, 12)), col, 0.5 * lw, lw)
+    return vis
+
+
+def run(args, det, src, show, writer_box):
+    """Bir kaynağı baştan sona işler. Dönüş: 'quit', 'open' ya da 'end'."""
+    tf = None
+    if args.temporal:
+        k, n = (int(v) for v in args.temporal.split("/"))
+        tf = TemporalFilter(n, k)
+    classes = det.clf.classes
+    bird_idx = classes.index("bird") if "bird" in classes else None
+    det.reset()
+    times, n_frames, last = [], 0, None
+    keys = "bosluk: duraklat | p: panel | o: dosya ac | r: bastan | f: tam ekran | q: cik"
+    frame_dt = 1.0 / src.fps
+    for frame, gts, birds in src:
+        t_show = time.perf_counter()
+        prev_gray = det.gen.prev_gray
+        t0 = time.perf_counter()
+        dets, probs, boxes = det(frame)
+        confirmed = tf([(d.box, d.prob) for d in dets]) if tf else [(d.box, d.prob) for d in dets]
+        times.append(time.perf_counter() - t0)
+        n_frames += 1
+
+        vis = render(frame, det, dets, probs, boxes, confirmed, gts, birds, bird_idx)
+        s = args.width / vis.shape[1]
+        vis = cv2.resize(vis, (args.width, int(vis.shape[0] * s)), interpolation=cv2.INTER_AREA)
+        if args.panels:
+            vis = np.hstack([vis, side_panels(det, prev_gray, vis.shape[0])])
+        tm = det.timings
+        mean_ms = 1000 * float(np.mean(times[-30:]))
+        lines = [f"{src.name[:40]}  {frame.shape[1]}x{frame.shape[0]} | aday {1000 * tm['aday']:.1f} ms | "
+                 f"kirpma {1000 * tm['kırpma']:.1f} ms | cnn {1000 * tm['cnn']:.1f} ms",
+                 f"toplam {mean_ms:.1f} ms -> {1000 / mean_ms:.0f} FPS (CPU, {args.threads} is parcacigi) | "
+                 f"{tm['n_aday']} aday | onayli drone: {len(confirmed)} | kare {n_frames}"]
+        if show:
+            lines.append(keys)
+        vis = add_strip(vis, lines)
+        last = vis
+
+        if args.out:
+            if writer_box[0] is None:
+                Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+                writer_box[0] = cv2.VideoWriter(args.out, cv2.VideoWriter_fourcc(*"mp4v"), src.fps,
+                                                (vis.shape[1], vis.shape[0]))
+                writer_box[1] = (vis.shape[1], vis.shape[0])
+            # panel açılıp kapanınca boyut değişir; kayıt ilk karenin boyutunda kalır
+            out = vis if (vis.shape[1], vis.shape[0]) == writer_box[1] else cv2.resize(vis, writer_box[1])
+            writer_box[0].write(out)
+        if show:
+            cv2.imshow(WINDOW, vis)
+            # kaynağın kendi hızından hızlı oynatma
+            wait = max(1, int(1000 * (frame_dt - (time.perf_counter() - t_show))))
+            act = handle_key(cv2.waitKey(wait) & 0xFF, args, vis)
+            if act:
+                print_summary(times, n_frames, args)
+                return act
+    print_summary(times, n_frames, args)
+    if show and last is not None:
+        cv2.imshow(WINDOW, banner(last, "bitti  |  r: bastan   o: dosya ac   q: cik"))
+        while True:
+            act = handle_key(cv2.waitKey(100) & 0xFF, args, last, ended=True)
+            if act:
+                return act
+    return "end"
+
+
+def window_closed():
+    try:
+        return cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1
+    except cv2.error:
+        return True
+
+
+def toggle_fullscreen():
+    full = cv2.getWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN) == cv2.WINDOW_FULLSCREEN
+    cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL if full else cv2.WINDOW_FULLSCREEN)
+
+
+def handle_key(key, args, vis, ended=False):
+    """Tuşa göre eylem: 'quit' / 'open' / 'restart' ya da None (oynatmaya devam)."""
+    if key in (27, ord("q")) or window_closed():
+        return "quit"
+    if key == ord("o"):
+        return "open"
+    if key == ord("r"):
+        return "restart"
+    if key == ord("p"):
+        args.panels = not args.panels  # bir sonraki karede uygulanır
+    elif key == ord("f"):
+        toggle_fullscreen()
+    elif key == ord(" ") and not ended:
+        cv2.imshow(WINDOW, banner(vis, "duraklatildi  |  bosluk: surdur"))
+        while True:
+            k = cv2.waitKey(100) & 0xFF
+            if k == ord(" "):
+                cv2.imshow(WINDOW, vis)
+                return None
+            if k == ord("f"):
+                toggle_fullscreen()
+            elif k == ord("p"):
+                args.panels = not args.panels
+            elif k in (27, ord("q"), ord("o"), ord("r")) or window_closed():
+                return handle_key(k, args, vis, ended=True)
+    return None
+
+
+def print_summary(times, n_frames, args):
+    if times:
+        m = float(np.mean(times[5:] or times))
+        print(f"{n_frames} kare | ortalama tespit süresi {1000 * m:.1f} ms -> {1 / m:.1f} FPS"
+              + (f" | çıktı: {args.out}" if args.out else ""))
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    src = ap.add_mutually_exclusive_group(required=True)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    src = ap.add_mutually_exclusive_group()
     src.add_argument("--input")
     src.add_argument("--camera", type=int)
     src.add_argument("--dut")
@@ -121,85 +314,48 @@ def main():
     ap.add_argument("--motion-min", type=float, default=0.75, help="<0 = hareket koşulu kapalı")
     ap.add_argument("--temporal", default="3/5", help="k/n; boş = kapalı")
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--width", type=int, default=960, help="çıktı videosu genişliği")
-    ap.add_argument("--fps", type=float, default=25)
+    ap.add_argument("--width", type=int, default=960, help="çıktı genişliği")
+    ap.add_argument("--fps", type=float, default=25, help="görüntü ve veri seti kaynakları için oynatma hızı")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--panels", action="store_true", help="sağda ara çıktıları göster")
     ap.add_argument("--out", help="çıktı .mp4")
-    ap.add_argument("--show", action="store_true")
+    ap.add_argument("--show", action="store_true", help="canlı pencere")
     args = ap.parse_args()
+
+    kind, value = next(((k, getattr(args, k)) for k in ("input", "camera", "dut", "fbd")
+                        if getattr(args, k) is not None), (None, None))
+    picked = kind is None
+    if picked:
+        value = pick_file()
+        if not value:
+            sys.exit("dosya seçilmedi")
+        kind = "input"
+    show = args.show or picked
 
     cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
     cv2.setNumThreads(args.threads)
     det = Detector(cfg, args.run, "opencv", "cpu", args.threads, args.threshold, 0.5,
                    None if args.motion_min < 0 else args.motion_min)
-    tf = None
-    if args.temporal:
-        k, n = (int(v) for v in args.temporal.split("/"))
-        tf = TemporalFilter(n, k)
-    classes = det.clf.classes
-    bird_idx = classes.index("bird") if "bird" in classes else None
+    if show:
+        cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
 
-    writer, times, n_frames = None, [], 0
-    for frame, gts, birds in frames_from(args):
-        prev_gray = det.gen.prev_gray
-        t0 = time.perf_counter()
-        dets, probs, boxes = det(frame)
-        raw = [(d.box, d.prob) for d in dets]
-        confirmed = tf(raw) if tf else raw
-        dt = time.perf_counter() - t0
-        times.append(dt)
-        n_frames += 1
-
-        vis = frame.copy()
-        lw = max(1, round(frame.shape[1] / 960))
-        for b, p in zip(boxes, probs):
-            is_bird = bird_idx is not None and int(np.argmax(p)) == bird_idx
-            rect(vis, b, (255, 160, 0) if is_bird else (150, 150, 150), lw)
-        for g in gts:
-            rect(vis, g, (0, 200, 0), lw)
-        for b in birds:
-            rect(vis, b, (255, 80, 0), lw)
-        conf_set = {tuple(b) for b, _ in confirmed}
-        for b, p in raw:
-            onay = tuple(b) in conf_set
-            col = (0, 0, 255) if onay else (0, 220, 255)
-            rect(vis, b, col, 2 * lw + (1 if onay else 0))
-            label(vis, f"drone {p:.2f}", (int(b[0]), max(int(b[1]) - 6, 12)), col, 0.5 * lw)
-
-        s = args.width / vis.shape[1]
-        vis = cv2.resize(vis, (args.width, int(vis.shape[0] * s)), interpolation=cv2.INTER_AREA)
-        tm = det.timings
-        mean_ms = 1000 * float(np.mean(times[-30:]))
-        lines = [f"aday {1000 * tm['aday']:.1f} ms | kirpma {1000 * tm['kırpma']:.1f} ms | cnn {1000 * tm['cnn']:.1f} ms",
-                 f"toplam {mean_ms:.1f} ms -> {1000 / mean_ms:.0f} FPS (CPU, {args.threads} is parcacigi) | {tm['n_aday']} aday",
-                 f"onayli drone: {len(confirmed)}   kare {n_frames}"]
-        lines.insert(0, f"giris {frame.shape[1]}x{frame.shape[0]}")
-        box_w = max(cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)[0][0] for t in lines) + 16
-        top = vis[0:22 * len(lines) + 8, 0:box_w]
-        top[:] = (top * 0.35).astype(np.uint8)  # yarı saydam koyu zemin
-        for i, t in enumerate(lines):
-            cv2.putText(vis, t, (8, 20 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
-        if args.panels:
-            vis = np.hstack([vis, side_panels(det, prev_gray, vis.shape[0])])
-
-        if args.out:
-            if writer is None:
-                Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-                writer = cv2.VideoWriter(args.out, cv2.VideoWriter_fourcc(*"mp4v"), args.fps, (vis.shape[1], vis.shape[0]))
-            writer.write(vis)
-        if args.show:
-            cv2.imshow("drone demo", vis)
-            if cv2.waitKey(1) & 0xFF in (27, ord("q")):
-                break
-    if writer:
-        writer.release()
-    if args.show:
+    writer_box = [None, None]  # (VideoWriter, kare boyutu)
+    while True:
+        source = Source(args, kind, value)
+        act = run(args, det, source, show, writer_box)
+        source.close()
+        if act == "open":
+            new = pick_file(str(Path(value).parent) if kind == "input" else None)
+            if new:
+                kind, value = "input", new
+            continue
+        if act == "restart":
+            continue
+        break
+    if writer_box[0]:
+        writer_box[0].release()
+    if show:
         cv2.destroyAllWindows()
-    if times:
-        m = float(np.mean(times[5:] or times))
-        print(f"{n_frames} kare | ortalama tespit süresi {1000 * m:.1f} ms -> {1 / m:.1f} FPS"
-              + (f" | çıktı: {args.out}" if args.out else ""))
 
 
 if __name__ == "__main__":

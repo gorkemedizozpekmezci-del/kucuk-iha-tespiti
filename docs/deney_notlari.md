@@ -488,6 +488,10 @@ olasılığı < 0,5 verdiyse **"CNN reddetti"** (sınıflandırıcının hatası
 - `scripts/demo.py`: video dosyası, görüntü klasörü, tek görüntü, web kamerası, DUT / FBD videosu. Aday, kuş, onaysız / onaylı
   drone, yer gerçeği farklı renklerde; aşama süreleri ve FPS ekranda; `--panels` ile gökyüzü maskesi, top-hat yanıtı, kare farkı.
   Varsayılan: hareket oranı ≥ 0,75 ve zamansal 3/5 açık.
+- Sunum için: kaynak verilmezse (`python scripts/demo.py` ya da `demo.bat`) dosya seçme penceresi (tkinter) açılır ve
+  seçilen video canlı pencerede, kaynağın kendi hızından hızlı olmadan oynatılır. Tuşlar: boşluk duraklat, `p` paneller,
+  `o` başka dosya, `r` baştan, `f` tam ekran, `q` çık. Bilgi satırları görüntünün altındaki şeritte (üst köşedeki
+  gökyüzü hedeflerini örtmesin diye).
 - `scripts/make_demo_reel.py`: `outputs/demo/demo.mp4` (78 sn, 1280×540, H.264): açılış kartı, video19 (gökyüzünde küçük drone),
   video05 (hareketli kamera), video13 (bina önünde drone, ilk 400 karede hiç bulunamıyor — bilinen sınır), FBD bird_136 (kuş,
   drone yok), kapanışta YOLO11n ile karşılaştırmalı özet.

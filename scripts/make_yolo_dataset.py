@@ -9,6 +9,7 @@ Görüntüler kopyalanmaz, sabit bağlantı (hardlink) ile eklenir; FBD kareleri
 
 Çıktı: data/yolo/{images,labels}/{train,val,test}, data/yolo/data.yaml
 """
+import argparse
 import csv
 import os
 import shutil
@@ -46,6 +47,7 @@ def write_labels(path, boxes, W, H):
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     with open(ROOT / "data" / "crops" / "manifest.csv", newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     fbd_split = {}   # video -> (fbd bölümü, bizim bölüm)
