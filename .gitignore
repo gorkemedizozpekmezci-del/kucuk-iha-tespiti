@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+data/raw/
+data/crops/
+data/yolo/
+outputs/
+runs/
+*.pt
+*.pth
+*.onnx
+# varsayılan hafif CNN depoya dahil (0,6 MB)
+!models/**/*.pt
+!models/**/*.onnx
+yolo11n.pt
+*.docx
+*.pdf

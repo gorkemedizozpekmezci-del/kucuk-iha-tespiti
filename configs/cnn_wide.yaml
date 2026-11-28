@@ -1,0 +1,15 @@
+# Hafif CNN eğitim ayarları (bkz. scripts/train_cnn.py)
+
+classes: [drone, background]   # kuş verisi gelince: [drone, bird, background]
+model:
+  widths: [32, 64, 128, 128]
+  dropout: 0.3
+train:
+  epochs: 40
+  batch_size: 256
+  lr: 0.001               # AdamW öğrenme oranı
+  weight_decay: 0.0001    # L2 / ağırlık sönümü
+  class_weights: balanced # sınıf dengesizliği: kayıpta sınıf ağırlığı (sıklığın tersi)
+  early_stop_patience: 6  # doğrulama kaybı bu kadar epoch iyileşmezse dur
+  num_workers: 0
+  seed: 0

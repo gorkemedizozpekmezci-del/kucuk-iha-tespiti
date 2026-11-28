@@ -1,0 +1,151 @@
+# Gökyüzündeki Küçük İHA'ların Hareket Maskesi ve Hafif CNN ile Tespiti
+
+YZM209 – Sayısal Görüntü İşleme, 2026-2027 Güz · Görkem Ediz Özpekmezci
+
+İki aşamalı, CPU'da gerçek zamanlı çalışan drone tespit sistemi:
+
+1. **Aday üretimi (klasik görüntü işleme):** gri ton → yüzdelik kontrast germe (histogram/CDF) → Gauss filtresi →
+   gökyüzü maskesi (Sobel kenar yoğunluğu + Otsu + morfoloji) → yanıt haritaları (3 seviyeli piramitte top-hat/black-hat
+   **ve** ardışık kare farkı) → sigma eşikleme → açma/kapama → bağlı bileşenler → NMS → kare başına en çok 20 aday.
+2. **Sınıflandırma (hafif CNN):** her aday 64×64 kırpılıp *drone / kuş / arka plan* olarak sınıflandırılır
+   (146 bin parametre, **0,59 MB**, OpenCV DNN ile çıkarım).
+3. **Son işlemler:** yakın tespitleri birleştirme, videoda hareket oranı koşulu ve zamansal doğrulama (son 5 karenin 3'ü).
+
+![Uçtan uca CPU hızı](docs/figures/hiz.png)
+
+## Sonuçlar (özet)
+
+Ayrıntılar, ablasyonlar ve tüm tablolar: [docs/deney_notlari.md](docs/deney_notlari.md).
+
+| Hedef | Ölçüt | Sonuç |
+|---|---|---|
+| H1 veri | ≥ 3.000 kırpıntı, %70/15/15 | 64.473 kırpıntı (DUT, FBD-SV-2024, Mendeley); video / benzerlik grubu bazında bölüm |
+| H2 aday üretimi | sade arka planda ≥ %90 yakalama, ≤ 20 aday/kare | DUT val sade arka plan %92,3; takip videoları sade %100 |
+| H3 hafif CNN | drone F1 ≥ 0,90, model < 10 MB | drone F1 0,905 (3 sınıf), 0,59 MB |
+| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); YOLO11n doğrulukta önde (aşağıda) |
+
+**YOLO11n ile karşılaştırma** (aynı veri ve bölümlerle eğitildi, aynı eşleşme kuralıyla ölçüldü):
+
+| Ölçüt | Bizim sistem | YOLO11n |
+|---|---|---|
+| DUT test drone duyarlılığı (< 32 px) | 0,553 (0,668) | **0,908 (0,885)** |
+| Takip videoları: duyarlılık / kare başına yanlış alarm (hareket + zamansal) | 0,650 / 0,096 | **0,774 / 0,089** |
+| Kuş videoları (drone yok): yanlış alarm / dk | 34,7 | **0** |
+| CPU FPS (4 / 1 iş parçacığı) | 48 / **33** | **56** / 20 |
+| Model boyutu | **0,59 MB** | 5,3 MB |
+
+YOLO11n her doğruluk ölçütünde önde. Bizim sistemin darboğazı klasik aday üretici: aday olarak bulunamayan drone'u CNN hiç
+görmüyor: DUT testte kaçırılan drone'ların %78'inde hiçbir aday yok. Sade arka planda duyarlılık %82–90, bina / ağaç önünde
+%8–36 ([hata çözümlemesi](docs/figures/hata_cozumlemesi.md), [örnek kareler](docs/figures/hata_ornekleri.png)). Bizim sistemin
+artıları: tek iş parçacığında daha hızlı, ~9 kat küçük model, dakikalar içinde eğitilebilen CNN ve her aşamanın
+görselleştirilip yorumlanabilmesi.
+
+![Hedef boyutuna göre duyarlılık](docs/figures/recall_boyut.png)
+![Yanlış alarmlar](docs/figures/yanlis_alarm.png)
+
+## Kurulum
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128   # ya da yalnız CPU: pip install torch torchvision
+```
+
+## Hızlı başlangıç (veri seti gerekmez)
+
+Eğitilmiş model depoda: `models/cnn3mb/` (`best.pt` ve `model.onnx`).
+
+```powershell
+python tests/test_synthetic.py                                      # yapay gökyüzü videosunda duman testi
+python scripts/demo.py --input video.mp4 --out outputs/demo/cikti.mp4 --panels
+python scripts/demo.py --camera 0 --show                            # web kamerası, q ile çık
+python scripts/run_candidates.py --input resim.jpg --show --debug   # yalnız aday aşaması, ara çıktılarla
+```
+
+Demo çizimleri: gri aday, mavi CNN'in kuş dediği aday, sarı onaysız drone, kırmızı onaylı drone, yeşil yer gerçeği.
+`--panels` sağda gökyüzü maskesini, top-hat yanıtını ve kare farkını gösterir. Ayarlar `configs/default.yaml` dosyasında.
+
+## Veri
+
+Veri setleri depoya eklenmez; aşağıdaki klasörlere indirilir.
+
+| Veri seti | Lisans | Klasör | Kullanım |
+|---|---|---|---|
+| [DUT Anti-UAV](https://github.com/wangdongdut/DUT-Anti-UAV) | Apache-2.0 | `data/raw/dut/{detection,tracking}` | drone (tespit: 10.000 görüntü, takip: 20 video) |
+| [FBD-SV-2024](https://figshare.com/articles/dataset/FBD-SV-2024/27377595) (Sun vd.) | CC BY 4.0 | `data/raw/fbd_sv/FBD-SV-2024` | kuş videoları (drone yok) |
+| [Drone vs. Bird, Mendeley Data](https://data.mendeley.com/datasets/6ghdz52pd7/5) (Srivastav vd.) | CC BY 4.0 | `data/raw/mendeley/Dataset` | gökyüzünde kuş ve drone (yalnız valid/test) |
+
+## Deneyleri yeniden üretme
+
+```powershell
+# H2: aday üretimi
+python scripts/eval_candidates.py --dataset det --split val --limit 400
+python scripts/eval_candidates.py --dataset trk --videos video03,video13 --stride 3
+
+# H1: kırpıntı veri seti (data/crops/manifest.csv)
+python scripts/make_crops.py --splits train val test
+python scripts/make_bird_crops.py
+python scripts/make_mendeley_crops.py --hash-dist 8 --seed 126
+
+# H3: CNN eğitimi ve değerlendirme
+python scripts/train_cnn.py --config configs/cnn_balanced.yaml --name cnn3mb
+python scripts/eval_cnn.py --run runs/cnn3mb
+
+# H4: uçtan uca, hareket koşulu, hız
+python scripts/eval_e2e.py --system ours --sets dut mendeley trk fbd --tag ours_merge
+python scripts/eval_e2e.py --system ours --sets trk fbd --temporal 3/5 --tag ours_merge_t35
+python scripts/eval_e2e.py --system ours --sets trk fbd --motion-min 0.75 --temporal 3/5 --tag ours_merge_m075_t35
+python scripts/bench_pipeline.py --backend opencv --threads 4
+
+# H4: YOLO11n karşılaştırması (pip install ultralytics)
+python scripts/make_yolo_dataset.py
+yolo detect train data=data/yolo/data.yaml model=yolo11n.pt imgsz=640 epochs=60 batch=32 project=runs/yolo name=yolo11n
+python scripts/eval_e2e.py --system yolo --sets dut mendeley trk fbd --tag yolo
+python scripts/eval_e2e.py --system yolo --sets trk fbd --temporal 3/5 --tag yolo_t35
+python scripts/bench_yolo.py --backend onnx --threads 4
+
+# H5: hata çözümlemesi, grafikler, demo videosu (ffmpeg gerekir)
+python scripts/analyze_alarms.py
+python scripts/error_analysis.py
+python scripts/make_figures.py
+python scripts/demo.py --dut video19 --max-frames 400 --panels --out outputs/demo/dut_video19.mp4
+python scripts/make_demo_reel.py
+```
+
+## Klasör yapısı
+
+```
+configs/      ayar dosyaları (aday üretimi, CNN)
+models/       varsayılan eğitilmiş CNN (cnn3mb)
+src/drone/    kütüphane kodu
+  preprocess.py   gri ton, kontrast germe (histogram/CDF + LUT), Gauss
+  candidates.py   gökyüzü maskesi, piramit top-hat / kare farkı, eşikleme, morfoloji, bağlı bileşenler
+  boxes.py        IoU, NMS, kutu genişletme
+  crops.py        aday kutusundan 64x64 kırpıntı
+  data.py         kırpıntı veri seti ve veri artırma
+  model.py        hafif CNN (DroneNet)
+  detector.py     uçtan uca dedektör, ONNX/OpenCV DNN çıkarımı, birleştirme, hareket oranı koşulu
+  temporal.py     zamansal doğrulama
+  datasets.py     DUT, FBD-SV-2024 okuyucuları
+  evaluate.py     boyuta ve arka plana göre yakalama oranı
+scripts/      çalıştırılabilir betikler (veri hazırlama, eğitim, değerlendirme, demo)
+docs/         deney notları ve grafikler
+tests/        duman testi
+data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
+```
+
+## Ders konularıyla eşleşme
+
+| Adım | Ders |
+|---|---|
+| Gri tona çevirme | 2, 4 |
+| Yüzdelik kontrast germe (histogram, CDF, LUT), kenar yoğunluğunda log dönüşümü | 5, 6 |
+| Gauss filtresi | 7, 8 |
+| Sobel ile kenar yoğunluğu (gökyüzü maskesi) | 9 |
+| Otsu ve sigma eşikleme | 10 |
+| Top-hat, black-hat, açma, kapama, bağlı bileşenler | 11 |
+| Görüntü piramidi | 12 |
+| Hafif CNN, dropout, veri artırma, erken durdurma | Derin Öğrenmeye Giriş |
+
+Kamera hareketi telafisi (ORB + RANSAC homografi, `motion.compensate`) ders kapsamı dışında, isteğe bağlı bir ektir.

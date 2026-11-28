@@ -1,0 +1,507 @@
+# Deney Notları
+
+## Veri seti istatistikleri (DUT Anti-UAV)
+
+| Bölüm | Görüntü | Kutu | <16 px | 16–32 | 32–64 | ≥64 |
+|---|---|---|---|---|---|---|
+| train | 5200 | 5243 | 40 | 1351 | 2399 | 1453 |
+| val | 2600 | 2620 | 23 | 695 | 1171 | 731 |
+| test | 2200 | 2245 | 15 | 385 | 843 | 1002 |
+
+- Boyut = kutunun uzun kenarı, orijinal çözünürlükte. Çözünürlükler 1920×1080, 1280×720 ve daha küçükleri.
+- Takip alt kümesi: 20 video, 83–2635 kare. Drone uzun kenarının ortancası 43–158 px, en küçüğü 25 px.
+- **Çıkarım:** DUT'ta 16 px'ten küçük drone neredeyse yok (~%1). "Çok küçük hedef" analizi 16–32 px grubuyla yapılmalı.
+
+## Arka plan ayrımı
+
+Her drone kutusunun çevresindeki halkada (her yönden kutu boyu kadar) ortalama Sobel büyüklüğü
+hesaplanır (görüntü 640 genişliğe indirilerek). Dağılım iki tepeli; vadi 12–20 arasında.
+Eşik 16 seçildi: **sade** (gökyüzü) < 16 ≤ **karmaşık** (ağaç, bina). Val örneğinde drone'ların ~%50'si sade.
+Bu ölçüt aday üreticiden bağımsızdır.
+
+## H2: Aday üretimi ablasyonu (DUT val, eşit aralıklı 400 görüntü, tek kare / top-hat)
+
+**Yakalama kuralı (sıkı):** IoU > 0,1, ya da kutulardan birinin merkezi diğerinin içinde VE uzun kenar oranı ≤ 4.
+Oran koşulu, ağaçların tamamını kaplayan dev bir adayın içindeki drone'u "yakalanmış" saymayı engeller
+(öyle bir kırpıntıda drone 64×64'te birkaç piksele düşer). Kare başına en fazla 20 aday. Çalışma genişliği 960.
+
+| # | Yapılandırma | Toplam | **Sade** | Karmaşık | Aday/kare | FPS* |
+|---|---|---|---|---|---|---|
+| A | Temel: black/top-hat SE=15, sigma k=5, max_area 4000 | %33,4 | %45,2 | %20,7 | 17,3 | 32,9 |
+| B | A + max_area 20000 | %33,7 | %45,7 | %20,7 | 17,4 | 29,8 |
+| C | B + gökyüzü maskesi (Sobel → ortalama → log → Otsu → açma/kapama) | %55,6 | %85,1 | %23,8 | 18,6 | 22,6 |
+| **D** | **C + görüntü piramidi (3 seviye, her seviye ayrı eşik) — varsayılan** | **%60,8** | **%92,3** | %26,9 | 19,1 | **20,1** |
+| E | D + sigma k=4 | %59,6 | %91,8 | %24,9 | 19,0 | 19,9 |
+| F | E + parlaklık koşulu (gökyüzü = dokusuz VE parlak) | %55,9 | %90,4 | %18,7 | 19,1 | 19,2 |
+| G | E, gökyüzü maskesi kapalı | %42,1 | %54,8 | %28,5 | 19,6 | 23,3 |
+
+\* Python, tek çekirdek, görüntü okuma hariç.
+
+Çalışma çözünürlüğü (D yapılandırması ile aynı mantık, sigma k=4):
+
+| Genişlik | Sade | Karmaşık | FPS |
+|---|---|---|---|
+| 1280 | %93,3 | %25,9 | 9,6 |
+| 960 | %91,8 | %24,9 | 21,3 |
+| 640 | %88,9 | %26,4 | 48,3 |
+
+Gözlemler:
+- **Gökyüzü maskesi en büyük katkı** (B → C: sade %45,7 → %85,1). Ağaç ve bina kenarları top-hat'ta güçlü yanıt verip
+  20 adaylık kotayı dolduruyordu; maske gökyüzüyle çevrili adayları öne alıyor ve eşik istatistiğini yalnız gökyüzünden hesaplıyor.
+- **Piramit** (C → D) büyük drone'ların parçalanmasını önlüyor (+7 puan).
+- **Parlaklık koşulu** faydasız; **gökyüzü maskesi kapalı** (G) sade arka planda %55'e düşüyor.
+- 960 genişlik, ≥%90 yakalama ve ≥15 FPS hedeflerini birlikte karşılayan en düşük çözünürlük.
+- Karmaşık arka plandaki drone'lar (ağaç/bina önünde) klasik yöntemin doğal sınırı (~%25). Proje kapsamı gökyüzündeki drone'lar,
+  bu yüzden ana ölçüt **sade** sütunu. Karmaşık arka plan YOLO karşılaştırmasında ayrıca raporlanacak.
+
+### Geliştirme sırasında karşılaşılan sorunlar (raporda "hata analizi" için)
+
+- **Çok ölçekli SE ile yanıtların maksimumu:** std'yi büyütüp sigma eşiğini yükseltti, aday sayısı 19'dan 7'ye düştü ve
+  yakalama yarıya indi. Çözüm: piramitte her seviyeyi ayrı eşiklemek.
+- **Gökyüzü maskesi tam çözünürlükte:** büyük çekirdekli morfoloji 1,7 FPS'e düşürdü. Çözüm: maskeyi 1/4 çözünürlükte hesaplamak.
+- **Otsu'nun ufuk çizgisine kilitlenmesi:** kenar yoğunluğu histogramında ufuk çizgisindeki aşırı değerler baskın olunca
+  Otsu ağaçların içini "gökyüzü" saydı. Çözüm: Otsu'dan önce log dönüşümü (Ders 5).
+- **Gevşek değerlendirme kuralı:** ilk kuralda (yalnız "merkez içinde") 640 genişlikte toplam %93,5 ölçüldü. Sebep,
+  düşük çözünürlükte bulunan adayların orijinal boyuta büyütülünce dev kutulara dönüşmesiydi. Oran koşulu eklenince
+  gerçek değer %58,9 çıktı. Önceki ölçümler bu yüzden geçersiz sayıldı.
+
+## H2: Takip videoları (hareket kaynağı ve kamera telafisi)
+
+### Kamera hareketi
+
+Her videoda 12 ardışık kare çiftinde faz korelasyonuyla kayma ölçüldü (1080p piksel cinsinden):
+
+- **video01–08: hareketli kamera.** Kare başına ortanca 2–10 px, en fazla 77 px.
+- **video09–20: sabit kamera.** Ortanca ~0 px.
+
+Bir 2026 makalesinde DUT takip videolarının hareketli kamerayla çekildiği yazıyordu; bu yalnızca ilk 8 video için doğru.
+
+### Sabit kamera: video03, 13, 16, 19 (her 3. kare)
+
+video03 hafif hareketli; diğer üçü sabit.
+
+| Hareket kaynağı | Toplam | Sade | Karmaşık | FPS |
+|---|---|---|---|---|
+| Kapalı (yalnız top-hat) | %33,5 | %100 | %4,6 | 15,7 |
+| **Açık, telafisiz (varsayılan)** | **%56,0** | **%100** | **%36,9** | 14,2 |
+| Açık, telafili | %56,0 | %100 | %36,9 | 8,5 |
+
+### Hareketli kamera: video02, 04, 05, 06 (her 2. kare)
+
+| Hareket kaynağı | Toplam | Sade | Karmaşık (n=62) | FPS |
+|---|---|---|---|---|
+| Kapalı (yalnız top-hat) | %94,6 | %98,3 | %66,1 | 9,5 |
+| Açık, telafisiz | %95,9 | %99,2 | %71,0 | 6,1 |
+| Açık, telafili | %97,0 | %98,3 | %87,1 | 4,7 |
+
+Gözlemler:
+- **Gökyüzü önündeki drone'larda** tek kare top-hat yolu tek başına yeterli (%98–100). Hareket kaynağı burada ek katkı vermiyor.
+- **Ağaç/bina önünde** hareket kaynağı belirleyici: sabit kamerada %4,6 → %36,9. Top-hat dokulu arka planda drone'u ayıramıyor,
+  ama kare farkı hareket eden drone'u buluyor.
+- **Kamera telafisi** sabit kamerada etkisiz (zaten hareket yok), hareketli kamerada karmaşık arka planda %71 → %87.
+  Örnek sayısı küçük (62), ve hız ciddi biçimde düşüyor (ORB + homografi). Telafiyi yalnız kamera hareket ettiğinde çalıştırmak
+  ya da ORB'yi daha düşük çözünürlükte hesaplamak denenebilir.
+- Bu videolar 1080p olduğu için FPS değerleri val setinden (20 FPS) düşük.
+
+## H1: Kırpıntı veri seti
+
+`scripts/make_crops.py`: DUT'un train/val/test bölümü korunur (aynı görüntü iki bölüme düşmez).
+Kırpıntı: kutu kare yapılır, her yönden %50 genişletilir (en az 24 px), orijinal çözünürlükten kesilip 64×64'e ölçeklenir.
+
+- **drone:** her etiket kutusundan bir kırpıntı
+- **background:** aday üreticinin bulduğu ve hiçbir drone ile örtüşmeyen adaylar (görüntü başına en fazla 3); sistemin gerçekte
+  karşılaşacağı "zor negatifler"
+- **bird:** FBD-SV-2024 (CC BY 4.0) ile eklenecek
+
+| Bölüm | Drone | Arka plan | Toplam |
+|---|---|---|---|
+| train | 5.243 | 15.486 | 20.729 |
+| val | 2.620 | 7.742 | 10.362 |
+| test | 2.245 | 6.526 | 8.771 |
+| **Toplam** | **10.108** | **29.754** | **39.862** |
+
+## H3: Hafif CNN (iki sınıf: drone / arka plan)
+
+**Model** (`src/drone/model.py`): 4 blok × [Conv3×3 → BN → ReLU] ×2 → MaxPool; kanallar 32-64-128-128; global average pooling →
+dropout 0,3 → tam bağlı. **583 bin parametre, 2,33 MB.**
+
+**Eğitim** (`configs/cnn.yaml`): AdamW (lr 1e-3, ağırlık sönümü 1e-4), kosinüs öğrenme oranı, batch 256, sınıf ağırlıklı çapraz entropi
+(drone 1,98 / arka plan 0,67), veri artırma (yatay çevirme, ±15° döndürme, %10 öteleme, 0,85–1,15 ölçek, parlaklık/kontrast/doygunluk).
+Erken durdurma: doğrulama kaybı 6 epoch iyileşmezse dur. RTX 4060'ta epoch başına ~63 sn.
+
+Sonuç: 31. epoch'ta durdu, **en iyi epoch 25** (doğrulama kaybı 0,0467, makro F1 0,980). Eğriler: `runs/cnn2/curves.png`.
+Eğitim ve doğrulama kaybı birlikte düşüyor; son epoch'larda doğrulama kaybı düzleşirken eğitim kaybı düşmeye devam ediyor (aşırı öğrenmenin başlangıcı),
+erken durdurma burada devreye girdi.
+
+**Test sonuçları** (8.771 kırpıntı, `runs/cnn2/eval_test.md`):
+
+| | Tahmin: drone | Tahmin: arka plan |
+|---|---|---|
+| **Gerçek: drone** | 2.211 | 34 |
+| **Gerçek: arka plan** | 179 | 6.347 |
+
+| Sınıf | Kesinlik | Duyarlılık | F1 |
+|---|---|---|---|
+| **drone** | 0,925 | 0,985 | **0,954** (hedef ≥ 0,90 ✓) |
+| arka plan | 0,995 | 0,973 | 0,984 |
+
+Drone duyarlılığı: 16–32 px %99,5 · 32–64 px %99,3 · ≥64 px %97,4 · sade arka plan %99,4 · karmaşık arka plan %97,6.
+
+Hız: model 2,33 MB (hedef < 10 MB ✓). Kare başına 20 aday: **GPU 5,4 ms**, **CPU (4 iş parçacığı) 88,8 ms**.
+
+**Hata analizi** (`runs/cnn2/errors_test.png`, en emin 48 yanlış):
+- "Arka plan → drone" yanlışlarının bir kısmı **DUT'ta etiketlenmemiş gerçek drone'lar** (yerdeki drone, askıdaki drone vb.).
+  Gerçek kesinlik ölçülenden biraz yüksek.
+- Bir kısmı videoya gömülü **logolar** ("CCTV", "JR/C", "DJI PRO"): küçük, keskin kenarlı, gökyüzü önünde. Aday üreticiyi de kandırıyorlar.
+- Direk lambaları, kuleler ve sokak lambası grupları drone'a benziyor (dağınık küçük koyu parçalar).
+- "Drone → arka plan" kaçırmalarının çoğu görüntü kenarında kesilmiş ya da çok büyük ve yakın drone'lar.
+
+## H3/H4: Dar model ve CPU hızı
+
+**Dar model** (`configs/cnn.yaml`, varsayılan): kanallar 16-32-64-64, **146 bin parametre, 0,59 MB**. Geniş model (`configs/cnn_wide.yaml`)
+32-64-128-128, 583 bin parametre, 2,33 MB. Aynı eğitim ayarları.
+
+| Model (iki sınıf) | Drone F1 (test) | Drone duyarlılığı | Arka plan F1 | En iyi epoch |
+|---|---|---|---|---|
+| Geniş | 0,954 | %98,5 | 0,984 | 25 |
+| **Dar** | **0,958** | %98,2 | 0,985 | 26 |
+
+Dar model yaklaşık 4 kat daha az işlemle aynı başarıyı veriyor; varsayılan yapıldı.
+
+**Uçtan uca CPU hızı** (`scripts/bench_pipeline.py`): DUT video13 (sabit) + video04 (hareketli), kareler 640×480'e ölçeklendi,
+300 kare, kare okuma hariç. Aday üretimi + kırpma + CNN, kare başına ~20 aday.
+
+| Model | Arka uç | İş parçacığı | Aday | CNN | Toplam | **FPS** |
+|---|---|---|---|---|---|---|
+| Geniş | PyTorch | 4 | 17,3 ms | 39,8 ms | 58,3 ms | 17,2 |
+| Geniş | OpenCV DNN | 4 | 14,1 ms | 18,2 ms | 33,3 ms | 30,1 |
+| Geniş | ONNX Runtime | 4 | 15,8 ms | 18,0 ms | 34,9 ms | 28,6 |
+| Dar | PyTorch | 4 | 17,1 ms | 16,0 ms | 34,2 ms | 29,3 |
+| **Dar** | **OpenCV DNN** | **4** | 13,9 ms | 5,7 ms | 20,6 ms | **48,6** |
+| Dar | ONNX Runtime | 4 | 17,3 ms | 6,1 ms | 24,7 ms | 40,4 |
+| Dar | ONNX Runtime | 2 | 14,2 ms | 7,4 ms | 22,6 ms | 44,3 |
+| Dar | ONNX Runtime | 1 | 14,4 ms | 14,2 ms | 29,5 ms | 33,9 |
+
+- Hedef "CPU'da 640×480 videoda ≥ 15 FPS" **karşılandı**; tek iş parçacığında bile 33,9 FPS.
+- PyTorch, ONNX Runtime ve OpenCV DNN aynı olasılıkları veriyor (en büyük fark 10⁻⁶, tahminler %100 aynı).
+- Varsayılan arka uç: **OpenCV DNN** (ek kütüphane gerektirmez, dersin kütüphanesi).
+- Önceki "CPU'da ~7 FPS" ölçümü: PyTorch + geniş model + `np.percentile` ile kontrast germe + 1080p girişti. Histogram/CDF tabanlı
+  kontrast germe (Ders 6) ön işlemeyi 5,9 ms'den 0,6 ms'ye indirdi (çıktı birebir aynı).
+
+## H1: Kuş sınıfı (FBD-SV-2024)
+
+FBD-SV-2024 (Sun vd., CC BY 4.0, yalnız öğrenme ve araştırma amaçlı): 483 gözetleme videosu, 1280×720, 25 FPS, kare başına VOC XML.
+Bölümleme video bazında: FBD train videoları → %85 train / %15 val, FBD val videoları → test. Her 3. kare.
+Her örnek karede aday üreticiden en fazla 1 arka plan kırpıntısı (kuşla örtüşmeyen).
+
+| Bölüm | Kuş | Arka plan (FBD) | Drone (DUT) | Arka plan (DUT) |
+|---|---|---|---|---|
+| train | 6.755 | 6.860 | 5.243 | 15.486 |
+| val | 1.346 | 1.292 | 2.620 | 7.742 |
+| test | 1.459 | 1.602 | 2.245 | 6.526 |
+
+Kuş boyutları (train): <16 px 168, 16–32 px 1.802, 32–64 px 3.530, ≥64 px 1.255.
+
+**Önemli alan farkı:** FBD'deki kuşlar gökyüzünde değil. Çoğu dalda, telde ya da tarlada; kameralar bitki örtüsüne bakıyor.
+Arka plan ölçütüne göre kuşların ~%100'ü "karmaşık" arka planda. Projenin hedefi ise gökyüzündeki nesneler. Risk: model
+"gökyüzü → drone, bitki → kuş" kısayolunu öğrenebilir ve gökyüzündeki bir kuşa drone diyebilir. Test setinde gökyüzündeki kuş
+olmadığı için bu risk FBD ile ölçülemez.
+
+## H3: Üç sınıflı dar model (drone / kuş / arka plan)
+
+`runs/cnn3`: dar model, sınıf ağırlıkları drone 2,18 / kuş 1,69 / arka plan 0,51. En iyi epoch 24 (doğrulama makro F1 0,951).
+
+Test (11.832 kırpıntı):
+
+| | → drone | → kuş | → arka plan |
+|---|---|---|---|
+| **drone** | 2.207 | 3 | 35 |
+| **kuş** | 19 | 1.348 | 92 |
+| **arka plan** | 301 | 207 | 7.620 |
+
+| Sınıf | Kesinlik | Duyarlılık | F1 |
+|---|---|---|---|
+| **drone** | 0,873 | 0,983 | **0,925** (hedef ≥ 0,90 ✓) |
+| kuş | 0,865 | 0,924 | 0,894 |
+| arka plan | 0,984 | 0,938 | 0,960 |
+
+CPU (4 iş parçacığı, PyTorch): 20 aday 12,4 ms. Model 0,59 MB.
+
+**Veri seti kısayolu kontrolü** (gerçek sınıf ve kaynağa göre tahmin oranı):
+
+| Gerçek | Kaynak | → drone | → kuş | → arka plan |
+|---|---|---|---|---|
+| arka plan | DUT | 0,042 | 0,004 | 0,954 |
+| arka plan | FBD | 0,015 | 0,113 | 0,872 |
+| kuş | FBD | 0,013 | 0,924 | 0,063 |
+| drone | DUT | 0,983 | 0,001 | 0,016 |
+
+Gözlemler:
+- **Drone ↔ kuş karışması çok az** (3 ve 19). Ama bu kısmen yanıltıcı: drone'lar hep DUT'tan, kuşlar hep FBD'den geliyor ve iki veri seti
+  görünüm olarak çok farklı (gökyüzü / bitki). Model ayrımın bir kısmını içerikten değil sahneden yapıyor olabilir.
+- Kısayolun izi: **FBD arka planlarının %11,3'ü kuş** sanılıyor, DUT arka planlarında bu oran %0,4. Yani model "FBD tarzı sahne → kuş"
+  eğilimi kazanmış. Ters yönde DUT arka planları %4,2 oranında drone sanılıyor.
+- İki sınıflı modele göre **drone kesinliği düştü** (0,935 → 0,873): DUT arka planından drone'a geçen örnek 154'ten ~274'e çıktı.
+  Olası neden: arka plan sınıfının ağırlığı 0,67'den 0,51'e indi. Karar eşiği ya da sınıf ağırlıkları ayarlanabilir.
+- Hata ızgarasında (`runs/cnn3/errors_test.png`) "arka plan → drone" yanlışlarının bir kısmı yine etiketlenmemiş gerçek drone'lar
+  (gökyüzündeki ve kardaki drone). "Arka plan ↔ kuş" karışmalarının çoğu dalların arasında yarı gizli kuşlar ve büyük olasılıkla
+  etiketlenmemiş kuşlar.
+- **Asıl soru ölçülemiyor:** gökyüzündeki bir kuşa model ne diyor? Bunun için gökyüzündeki kuş örnekleri gerekiyor.
+
+## H1: Mendeley "Drone vs. Bird" (gökyüzündeki kuşlar için)
+
+Srivastav vd., Mendeley Data, DOI 10.17632/6ghdz52pd7.5, CC BY 4.0. 3,18 GB; Pexels videolarından, Roboflow ile 640×640'a gerilerek
+(stretch) dışa aktarılmış.
+
+İnceleme bulguları:
+- **Eğitim bölümü kullanılamaz:** 18.323 görüntünün tamamı 4'lü mozaik ve ağır artırma içeriyor (gri ton, renk kayması, siyah kare yama,
+  ±34° döndürme, bulanıklık). Kırpıntılar gerçekçi olmaz.
+- **Valid + test bölümleri temiz** (2.629 görüntü). Gökyüzünde uçan kuşlar ve drone'lar var.
+- **Sınıf numaraları güvenilmez** (kuş görüntülerinde de çoğunlukla "0"). Sınıf dosya adından alındı: `B…` kuş, `D…` drone.
+- Etiketler kutu ve çokgen karışık; çokgenler kapsayan kutuya çevrildi.
+- **Tekrarlı kareler:** aynı videodan çok sayıda kare var. dHash (8×8 parlaklık farkı imzası) ile Hamming ≤ 8 olan kareler birleşim-bul ile
+  gruplandı: 2.629 görüntü → **119 grup** (en büyüğü 234 kare). Bölümleme grup bazında (60/15/25). Tohum, sınıf oranlarını hedefe en
+  yakın tutan değer olarak seçildi (model sonucuna bakılmadan): 126.
+
+| Bölüm | Kuş (gökyüzü) | Drone (gökyüzü) | Arka plan |
+|---|---|---|---|
+| train | 667 (285) | 848 (378) | 1.455 |
+| val | 143 (6) | 233 (117) | 372 |
+| test | 312 (82) | 485 (218) | 782 |
+
+### Kısayol doğrulaması: Mendeley'i hiç görmemiş `cnn3` modeli
+
+| Gerçek | Kaynak | Arka plan | Adet | → drone | → kuş | → arka plan |
+|---|---|---|---|---|---|---|
+| kuş | FBD | karmaşık | 1.457 | 0,013 | **0,924** | 0,063 |
+| kuş | Mendeley | karmaşık | 230 | **0,678** | 0,217 | 0,104 |
+| kuş | Mendeley | **gökyüzü** | 82 | 0,159 | **0,061** | **0,780** |
+| drone | DUT | gökyüzü | 1.132 | 0,996 | 0,000 | 0,004 |
+| drone | Mendeley | gökyüzü | 218 | 0,991 | 0,000 | 0,009 |
+| arka plan | Mendeley | – | 782 | 0,114 | 0,003 | 0,884 |
+
+**Sonuç:** FBD ile eğitilen model "kuşu" değil "FBD sahnesini" öğrenmiş. Gökyüzündeki kuşların yalnız %6'sına kuş diyor; çoğunu arka plan,
+%16'sını drone sanıyor. Drone sınıfı ise yeni kaynağa iyi genelleşiyor (%98–99). FBD test setindeki kuş F1 = 0,894 yanıltıcı derecede iyimserdi.
+
+### Üç modelin karşılaştırması (aynı test seti, 12.411 kırpıntı)
+
+- `cnn3`: DUT + FBD
+- `cnn3m`: DUT + FBD + Mendeley, sınıf ağırlıklı kayıp
+- `cnn3mb`: DUT + FBD + Mendeley, **kaynak dengeli örnekleme** (her kaynak-sınıf grubu eşit sıklıkta) + **uzaklık benzetimi**
+  (kırpıntı %50 olasılıkla 16–48 px'e küçültülüp 64'e büyütülür)
+
+Gruplara göre tahmin oranı:
+
+| Gerçek | Kaynak / arka plan | Ölçüt | cnn3 | cnn3m | **cnn3mb** |
+|---|---|---|---|---|---|
+| kuş | Mendeley / gökyüzü (82) | → kuş | 0,061 | 0,463 | **0,707** |
+| kuş | Mendeley / gökyüzü (82) | → drone | 0,159 | 0,098 | **0,012** |
+| kuş | Mendeley / karmaşık (230) | → drone | 0,678 | 0,730 | **0,130** |
+| kuş | FBD / karmaşık (1.457) | → kuş | 0,924 | 0,879 | 0,763 |
+| kuş | FBD / karmaşık (1.457) | → drone | 0,013 | 0,046 | **0,008** |
+| drone | DUT / gökyüzü (1.132) | → drone | 0,996 | 0,999 | 0,995 |
+| drone | DUT / karmaşık (1.113) | → drone | 0,969 | 0,969 | 0,931 |
+| drone | Mendeley (485) | → drone | 0,986 | 1,000 | 0,926 |
+| arka plan | FBD (1.602) | → kuş | 0,113 | 0,205 | **0,061** |
+| arka plan | Mendeley (782) | → drone | 0,114 | 0,160 | 0,233 |
+
+Sınıf bazında F1 (tüm test):
+
+| Model | Drone F1 | Kuş F1 | Arka plan F1 | Doğruluk |
+|---|---|---|---|---|
+| cnn3m | 0,884 | 0,763 | 0,939 | 0,904 |
+| **cnn3mb** | **0,905** ✓ | 0,754 | 0,932 | 0,905 |
+
+(`cnn3`'ün F1 değerleri Mendeley'siz test setinde ölçüldüğü için bu tabloya konmadı.)
+
+Gözlemler:
+- **Kuş → drone yanlış alarmı neredeyse sıfırlandı:** gökyüzündeki kuşlarda %15,9 → %1,2; karmaşık Mendeley kuşlarında %67,8 → %13.
+  Bir drone tespit sistemi için en önemli hata türü bu (kuşa drone alarmı vermek).
+- **Bedeli:** kuşların bir kısmı artık "arka plan" sanılıyor (FBD kuşlarında %23, karmaşık Mendeley kuşlarında %74). Drone sistemi açısından
+  kuşu kaçırmak alarm üretmediği için kabul edilebilir; ama kuş duyarlılığı düşük.
+- Drone duyarlılığı hafif düştü (DUT karmaşık %96,9 → %93,1).
+- Mendeley arka planlarının %23'ü drone sanılıyor; incelenmeli (etiketlenmemiş nesneler olabilir).
+- Doğrulama kaybı DUT arka planlarının ağırlığıyla hesaplanıyor; model seçimi de kaynak dengeli yapılabilir.
+- **Varsayılan model: `runs/cnn3mb`.**
+
+## H4: Uçtan uca sistem (aday + CNN) — bizim sistem
+
+`scripts/eval_e2e.py`. Model `cnn3mb`, drone olasılık eşiği 0,5, OpenCV DNN. Eşleşme kuralı aday değerlendirmesindeki gibi
+(IoU > 0,1 ya da merkez içeride ve uzun kenar oranı ≤ 4); ayrıca IoU ≥ 0,5 ile katı eşleşme.
+
+Ek son işlemler:
+- **Birleştirme:** her yönden %50 genişletilmiş kutuları kesişen drone tespitleri tek kutuda birleştirilir (büyük drone'un parçaları
+  tek tespit olsun diye; kutu düzeyinde kapama).
+- **Zamansal doğrulama (yalnız video):** tespit, son 5 karenin en az 3'ünde merkezine yakın bir tespit varsa onaylanır.
+
+| Küme / ölçüt | Ham | + birleştirme | + birleştirme + zamansal 3/5 |
+|---|---|---|---|
+| DUT test: drone duyarlılığı (gevşek) | 0,604 | 0,553 | – |
+| DUT test: 16–32 px duyarlılık | 0,665 | 0,660 | – |
+| DUT test: görüntü başına yanlış alarm | 0,646 | 0,399 | – |
+| Mendeley: drone duyarlılığı | 0,800 | 0,757 | – |
+| Mendeley: görüntü başına yanlış alarm | 6,89 | 1,21 | – |
+| Mendeley: kuşa drone tespiti | 0,106 | 0,119 | – |
+| DUT takip (6 video, 2.100 kare): duyarlılık | – | 0,690 | 0,671 |
+| DUT takip: kare başına yanlış alarm | – | 0,777 | 0,498 |
+| FBD (83 video, 3,1 dk): yanlış alarm / dk | 225,6 | 196,3 | **109,1** |
+| FBD: **kuş kaynaklı** alarm / dk | 11,8 | 8,6 | **0,3** |
+
+Gözlemler:
+- **Zamansal doğrulama kuş kaynaklı alarmı neredeyse sıfırlıyor** (8,6 → 0,3 / dk), drone duyarlılığından yalnız ~2 puan götürüyor.
+  Kuş hızlı hareket edip şekil değiştirdiği için ardışık karelerde aynı yerde drone olarak sınıflanmıyor.
+- Kalan yanlış alarmların çoğu **sabit bitki örtüsü** (aynı dal ucu birçok karede drone sanılıyor). Zamansal filtre bunu eleyemez,
+  çünkü sabit nesne her karede aynı yerde. Ek bir "hareket ediyor mu" koşulu denenebilir.
+- Birleştirme yanlış alarmı belirgin düşürüyor ama duyarlılıktan da götürüyor (bazen drone'u yakındaki dağınık ayrıntıyla birleştirip
+  kutuyu büyütüyor).
+- IoU ≥ 0,5 duyarlılığı düşük: kutular aday bileşeninden geliyor ve sıkı değil. Sistem "nerede bir drone var"ı buluyor, kutuyu
+  hassas çizmiyor. Bu, tasarımın bilinen sınırı; raporda iki ölçüt birlikte verilmeli.
+
+## H4: YOLO11n ile karşılaştırma
+
+**Eğitim:** Ultralytics YOLO11n (COCO ön eğitimli), 2 sınıf (drone, kuş), `scripts/make_yolo_dataset.py` ile kurulan `data/yolo`.
+Kaynaklar ve bölümler CNN ile **aynı**: DUT tespit train/val/test, FBD videoları manifest'teki video bölümüyle (her 3. kare, kuşsuz
+kareler dahil), Mendeley benzerlik grubu bölümüyle. 640 px, 60 epoch, batch 32, RTX ekran kartında ~1,7 dk/epoch.
+(4. epoch'ta ekran kartı bir oyunla paylaşılırken cuDNN hatası; `last.pt` ile kaldığı yerden sürdürüldü.)
+
+Doğrulama (son, en iyi ağırlık): drone P 0,959 / R 0,811 / **mAP50 0,869** / mAP50-95 0,559; kuş P 0,938 / R 0,639 / mAP50 0,721.
+
+**Uçtan uca karşılaştırma** (`scripts/eval_e2e.py`, iki sistem aynı kümelerde, aynı eşleşme kuralıyla; YOLO güven eşiği 0,25):
+
+| Küme / ölçüt | Bizim (+birleştirme) | YOLO11n | Bizim + zamansal 3/5 | YOLO11n + zamansal 3/5 |
+|---|---|---|---|---|
+| DUT test: drone duyarlılığı (gevşek) | 0,553 | **0,908** | – | – |
+| DUT test: **< 32 px** duyarlılığı (400 drone) | 0,668 (267/400) | **0,885** (354/400) | – | – |
+| DUT test: 32–64 / ≥ 64 px | 0,505 / 0,547 | **0,872 / 0,947** | – | – |
+| DUT test: IoU ≥ 0,5 duyarlılığı | 0,406 | **0,886** | – | – |
+| DUT test: görüntü başına yanlış alarm | 0,399 | **0,036** | – | – |
+| Mendeley: drone duyarlılığı | 0,757 | **0,946** | – | – |
+| Mendeley: kuşa drone tespiti | 0,119 | **0,000** | – | – |
+| DUT takip (6 video, 2.100 kare): duyarlılık | 0,690 | **0,795** | 0,671 | 0,774 |
+| DUT takip: kare başına yanlış alarm | 0,777 | 0,115 | 0,498 | **0,089** |
+| FBD (83 video, 3,1 dk): drone yanlış alarmı / dk | 196,3 | **0,0** | 109,1 | **0,0** |
+| FBD: kuş kaynaklı alarm / dk | 8,6 | **0,0** | 0,3 | **0,0** |
+| Model dosyası | **0,59 MB** | 5,3 MB (ONNX 10,0 MB) | | |
+
+(< 32 px satırı: <16 px 15 + 16–32 px 385 drone'un ağırlıklı ortalaması.)
+
+**CPU hızı** (640×480, DUT video13 + video04, 300 kare, kare okuma hariç; `scripts/bench_pipeline.py`, `scripts/bench_yolo.py`).
+YOLO süresi ön işleme + çıkarım + NMS'i içerir.
+
+| Sistem | Arka uç | 4 iş parçacığı | 1 iş parçacığı |
+|---|---|---|---|
+| Bizim (aday + cnn3mb) | OpenCV DNN / ONNX Runtime | 20,8 ms → **48,2 FPS** | 30,2 ms → **33,2 FPS** |
+| YOLO11n | PyTorch (Ultralytics) | 23,8 ms → 42,1 FPS | 60,2 ms → 16,6 FPS |
+| YOLO11n | ONNX Runtime | 17,8 ms → **56,1 FPS** | 49,9 ms → 20,0 FPS |
+
+- Ölçüm tuzağı: Ultralytics ilk `predict`'te torch iş parçacığı sayısını kendisi 8'e çekiyor, ONNX oturumunu da en çok 8 çekirdekle
+  açıyor. İlk ölçümde "1 iş parçacığı" ile "4 iş parçacığı" aynı çıkınca fark edildi; `bench_yolo.py` torch'ta sayıyı ısınmadan sonra
+  geri alıyor, ONNX'te oturumu kendisi açıyor (ön işleme ve NMS betikte; tespit sayısı Ultralytics'le aynı düzeyde: 0,89 / 0,81).
+- Bizim sistemde süre aday üretiminde (~14 ms, çoğu tek iş parçacıklı morfoloji); CNN 4 iş parçacığında 5,7 ms.
+
+**Sonuç ve yorum (raporda dürüstçe verilecek):**
+- **Doğrulukta YOLO11n her kümede açık ara önde.** H4'teki "küçük (< 32 px) drone'da daha yüksek duyarlılık" ve "kuşta daha az yanlış
+  alarm" beklentileri **tutmadı**: YOLO < 32 px'de 0,885'e karşı 0,668, kuş videolarında sıfır alarm.
+- Nedeni tasarımda: bizim sistemde klasik aday üretici bir **darboğaz**. Aday olarak bulunamayan drone'u CNN hiç görmüyor (H2: aday
+  duyarlılığı karmaşık arka planda düşük) ve CNN yalnız 64×64'lük bir pencereye bakıp bağlamı kaybediyor; sabit bitki örtüsü
+  yanlış alarmları buradan geliyor. YOLO aynı veriden aday bulmayı ve sınıflandırmayı birlikte öğreniyor, tüm kareyi görüyor.
+- Hız iddiası da **kısmen** tuttu: 4 iş parçacığında ONNX'e çevrilmiş YOLO11n bizden hızlı (56 / 48 FPS). Bizim sistem yalnız **tek
+  iş parçacığında** (33 / 20 FPS) ve **model boyutunda** (~9 kat küçük) önde. Her iki sistem de ≥ 15 FPS hedefini geçiyor.
+- Bizim sistemin gerçek artıları: eğitim maliyeti (CNN dakikalar içinde CPU'da bile eğitilebilir; YOLO ekran kartında ~1,7 saat),
+  her aşamanın görselleştirilip yorumlanabilmesi (top-hat yanıtı, gökyüzü maskesi, hareket farkı) ve ders konularının (morfoloji,
+  histogram, eşikleme, bağlantılı bileşenler, CNN) somut kullanımı.
+- Ölçüm sınırı: YOLO'nun FBD sonucunda eğitimde aynı veri setinin (farklı videolarının) karelerini görmüş olması etkili; bizim CNN de
+  FBD kırpıntılarıyla eğitildiği için koşullar eşit. DUT takip videoları ise iki sistem için de eğitimde kullanılmadı.
+
+## H4: Hareket koşulu (sabit bitki örtüsü alarmlarına karşı)
+
+**Çözümleme** (`scripts/analyze_alarms.py`): bizim sistemin (birleştirmeli) her tespiti için öznitelikler kaydedildi ve
+doğru tespit / yanlış alarm diye ayrıldı. Zamansal 3/5 ile onaylanan tespitlerde:
+
+| Öznitelik | Gerçek drone (takip) | Yanlış alarm (takip) | Yanlış alarm (FBD) |
+|---|---|---|---|
+| **Hareket oranı** m_iç / (m_halka + 1), medyan | **9,4** | 0,33 | 0,57 |
+| Hareket oranı, %10'luk dilim | 2,1 | 0,0 | 0,07 |
+| Halkadaki gökyüzü oranı, medyan | 0,80 | 0,33 | 0,45 |
+| 25 kare önce de aynı yerde (sabit) | %9 | %54 | %30 |
+| Kutu uzun kenarı, medyan | 46 px | 92 px | 88 px |
+
+m_iç: kutu içinde ardışık kare farkı |I_t − I_{t−1}| ortalaması; m_halka: kutuyu her yönden kendi boyu kadar saran halkadaki
+ortalama (960 px gri görüntüde). Uçan drone içte büyük fark, gökyüzü çevrede küçük fark üretir; sabit dal ucu farkta görünmez,
+sallanan yapraklar içte ve çevrede benzer fark üretir. Sabitlik de ayırıyor ama havada asılı duran drone'u eleyeceği için seçilmedi.
+
+**Koşul:** videoda drone tespiti ancak hareket oranı ≥ eşikse kabul edilir (`Detector(motion_min=...)`, `--motion-min`). Önceki
+kare yoksa (tek görüntü) uygulanmaz; DUT test ve Mendeley sonuçları değişmez.
+
+**Eşik seçimi ölçüm videolarından ayrı yapıldı:** DUT takip video02, 04, 07 (hareketli kamera), 09, 11, 14 (sabit) ve FBD'nin
+bizim train bölümünden 40 video. Kural: gerçek drone tespitlerinin ≥ %98'ini koruyan en büyük eşik → **0,75** (ayar kümesinde
+drone %98,2 korunuyor; yanlış alarmların takipte %72'si, FBD'de %53'ü kalıyor; hareketli kamerada ayrım zayıflıyor).
+
+**Ölçüm kümelerinde sonuç** (aynı 6 takip videosu, 83 FBD test videosu):
+
+| Ölçüt | Birleştirme | + hareket ≥ 0,75 | + zamansal 3/5 | + hareket + zamansal | YOLO11n + zamansal |
+|---|---|---|---|---|---|
+| Takip: drone duyarlılığı | 0,690 | 0,673 | 0,671 | 0,650 | 0,774 |
+| Takip: kare başına yanlış alarm | 0,777 | 0,280 | 0,498 | **0,096** | 0,089 |
+| FBD: yanlış alarm / dk | 196,3 | 97,3 | 109,1 | **34,7** | 0,0 |
+| FBD: kuş kaynaklı alarm / dk | 8,6 | 8,6 | 0,3 | 0,3 | 0,0 |
+
+- Hareket koşulu ile zamansal doğrulama birbirini tamamlıyor: takipte yanlış alarm **0,498 → 0,096 (−%81)**, FBD'de
+  **109 → 35 / dk (−%68)**; duyarlılık bedeli 2 puan (0,671 → 0,650). Takip videolarında yanlış alarm YOLO düzeyine indi
+  (0,096 / 0,089), duyarlılık farkı (0,650 / 0,774) sürüyor.
+- Kuş kaynaklı alarmlara etkisi yok (kuş da hareket ediyor); onları zamansal filtre eliyor.
+- Kalan alarmlar için olası neden (ayar kümesinde görüldü, ölçüm kümesinde ayrıca doğrulanmadı): hareketli kamerada kare farkı her
+  yerde büyüdüğü için oran ayırt ediciliğini yitiriyor.
+  Kamera hareketi telafisi (ORB + homografi, `motion.compensate`) ile farkı almak bir sonraki adım olabilir.
+- ≥ 64 px drone'da duyarlılık düşüyor (0,473 → 0,376): büyük, yavaş görünen drone'da içteki fark küçük kalabiliyor.
+- Ek süre ihmal edilebilir (kare başına bir `absdiff` ve tespit başına iki dilim toplamı).
+
+## H5: Hata çözümlemesi, demo ve depo
+
+### Kaçırılan drone'ların nedeni (DUT test, `scripts/error_analysis.py`)
+
+Kaçırılan her drone için: hiçbir aday eşleşmiyorsa **"aday yok"** (klasik aşamanın hatası), bir aday eşleşip CNN drone
+olasılığı < 0,5 verdiyse **"CNN reddetti"** (sınıflandırıcının hatası). Bizim sistem, birleştirmeli, tek görüntü.
+
+| Boyut | Arka plan | Adet | Bulundu | Aday yok | CNN reddetti |
+|---|---|---|---|---|---|
+| < 16 | sade / karmaşık | 11 / 4 | 0,818 / 1,000 | 0,182 / 0 | 0 / 0 |
+| 16–32 | sade | 266 | **0,902** | 0,083 | 0,015 |
+| 16–32 | karmaşık | 119 | 0,118 | **0,857** | 0,025 |
+| 32–64 | sade | 448 | **0,879** | 0,069 | 0,051 |
+| 32–64 | karmaşık | 395 | 0,081 | **0,828** | 0,091 |
+| ≥ 64 | sade | 407 | **0,826** | 0,047 | 0,128 |
+| ≥ 64 | karmaşık | 595 | 0,356 | 0,472 | 0,171 |
+| **toplam** | | 2.245 | 0,553 | **0,349** | 0,098 |
+
+- Kaçırılan drone'ların **%78'i "aday yok"** (0,349 / 0,447): sorun büyük ölçüde klasik aday üreticide, CNN'de değil.
+- **Sade arka planda sistem çalışıyor** (%82–90 duyarlılık, küçük drone'larda da), **karmaşık arka planda çöküyor** (%8–36).
+  Bina, ağaç önündeki drone top-hat yanıtında çevresinden ayrışmıyor; tek görüntüde kare farkı da yok.
+- CNN reddi büyük drone'da artıyor (%13–17); olası neden (doğrulanmadı): yakın drone'un 64×64 kırpıntısı eğitimdeki tipik görünümden farklı.
+- Galeri (`docs/figures/hata_ornekleri.png`), satır satır: küçük drone'da aday yok, karmaşık arka planda aday yok, CNN reddi,
+  DUT yanlış alarmları, FBD'de kuşa drone denmesi. Gözlemler:
+  - DUT yanlış alarmlarının bir kısmı görüntüye gömülü yazı / logo, projektör direği gibi gökyüzünde kalan ince yapılar.
+  - Kuşa drone denen FBD örneklerinde kuş çoğunlukla zemin ya da bitki önünde ve olasılık eşiğe yakın (0,53–0,70).
+
+### Demo
+
+- `scripts/demo.py`: video dosyası, görüntü klasörü, tek görüntü, web kamerası, DUT / FBD videosu. Aday, kuş, onaysız / onaylı
+  drone, yer gerçeği farklı renklerde; aşama süreleri ve FPS ekranda; `--panels` ile gökyüzü maskesi, top-hat yanıtı, kare farkı.
+  Varsayılan: hareket oranı ≥ 0,75 ve zamansal 3/5 açık.
+- `scripts/make_demo_reel.py`: `outputs/demo/demo.mp4` (78 sn, 1280×540, H.264): açılış kartı, video19 (gökyüzünde küçük drone),
+  video05 (hareketli kamera), video13 (bina önünde drone, ilk 400 karede hiç bulunamıyor — bilinen sınır), FBD bird_136 (kuş,
+  drone yok), kapanışta YOLO11n ile karşılaştırmalı özet.
+- 1080p girişte demo hızı 26–34 ms / kare (aday üretimi 960 px genişlikte çalışıyor), yani 29–38 FPS.
+
+### Depo
+
+- Varsayılan model depoda: `models/cnn3mb/` (`best.pt` 0,6 MB, `model.onnx`); veri seti indirmeden demo çalışır.
+  YOLO11n ağırlıkları eklenmedi (Ultralytics AGPL-3.0); eğitim komutu README'de.
+- Grafikler `scripts/make_figures.py` ile `outputs/figures/`, README'de kullanılanların kopyası `docs/figures/`.
+
+## Açık konular
+
+- Hareket koşulunda kamera hareketi telafisi (hareketli kamerada kalan alarmlar için).
+- Melez kullanım denenebilir: klasik aday üretici + YOLO yerine hafif CNN değil, YOLO'nun kaçırdığı hareketli küçük hedefler için
+  aday üreticinin ek kanal olarak kullanılması.
+- Kuş duyarlılığını artırmak (kaynak dengeli doğrulama, daha fazla gökyüzü kuşu).

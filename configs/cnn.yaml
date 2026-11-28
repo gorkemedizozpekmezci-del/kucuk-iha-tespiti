@@ -1,0 +1,15 @@
+# Hafif CNN eğitim ayarları (varsayılan: dar model 16-32-64-64; geniş model için cnn_wide.yaml)
+
+classes: [drone, bird, background]   # iki sınıf için: [drone, background]
+model:
+  widths: [16, 32, 64, 64]
+  dropout: 0.3
+train:
+  epochs: 40
+  batch_size: 256
+  lr: 0.001               # AdamW öğrenme oranı
+  weight_decay: 0.0001    # L2 / ağırlık sönümü
+  class_weights: balanced # sınıf dengesizliği: kayıpta sınıf ağırlığı (sıklığın tersi)
+  early_stop_patience: 6  # doğrulama kaybı bu kadar epoch iyileşmezse dur
+  num_workers: 0
+  seed: 0

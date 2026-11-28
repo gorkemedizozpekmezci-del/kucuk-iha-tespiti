@@ -1,0 +1,48 @@
+# Aday bölge üretimi ayarları (bkz. src/drone/candidates.py)
+
+preprocess:
+  resize_width: 960         # 0 = yeniden boyutlandırma yok
+  stretch_low_pct: 1.0      # kontrast germe alt yüzdelik (Ders 5)
+  stretch_high_pct: 99.0    # kontrast germe üst yüzdelik
+  blur_ksize: 3             # Gauss filtresi çekirdek boyutu (Ders 8)
+
+tophat:                     # tek kareden aday üretimi (Ders 11)
+  enabled: true
+  se_size: 15               # yapısal eleman (elips) boyutu; bundan küçük lekeler öne çıkar
+  levels: 3                 # görüntü piramidi seviye sayısı (her seviye görüntüyü yarıya indirir)
+  polarity: both            # dark = black-hat, bright = top-hat, both = ikisinin maksimumu
+  threshold: sigma          # sigma | otsu | fixed  (Ders 10)
+  sigma_k: 5.0              # sigma modunda eşik = ortalama + k * std
+  fixed_value: 25
+
+sky:                        # gökyüzü maskesi: Sobel + ortalama filtre + Otsu + morfoloji
+  enabled: true
+  work_scale: 0.25          # hız için maske 1/4 çözünürlükte hesaplanır
+  density_ksize: 31         # kenar yoğunluğu penceresi (tam çözünürlük pikseli cinsinden)
+  open_ksize: 15
+  close_ksize: 41           # gökyüzündeki drone deliğini kapatacak kadar büyük
+  non_sky_weight: 0.2       # gökyüzü dışındaki adayların skor çarpanı
+  use_brightness: false     # gökyüzü = dokusuz VE parlak (parlaklıkta Otsu)
+
+motion:                     # ardışık kare farkından aday üretimi
+  enabled: true
+  compensate: false         # true: ORB + homografi ile kamera hareketini telafi et (ders dışı ek)
+  threshold: sigma
+  sigma_k: 5.0
+  fixed_value: 25
+
+morphology:                 # ikili maskeyi temizleme (Ders 11)
+  open_ksize: 3             # açma: tek piksellik gürültüyü siler
+  close_ksize: 5            # kapama: parçalanmış drone lekesini birleştirir
+
+filter:
+  min_area: 4               # piksel
+  max_area: 20000
+  max_aspect: 4.0           # uzun ince bileşenleri (tel, çizgi) ele
+  max_candidates: 20        # kare başına en fazla aday
+  nms_iou: 0.3
+
+crop:
+  pad_ratio: 0.5            # kutuyu her yönden %50 genişlet (bağlam)
+  min_size: 24              # kırpıntı en az 24x24 piksel
+  out_size: 64              # CNN girişi 64x64

@@ -1,0 +1,15 @@
+numpy
+opencv-python
+matplotlib
+pandas
+pyyaml
+tqdm
+pillow
+onnx
+onnxruntime
+# PyTorch (GPU, CUDA 12.8):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+# Sadece CPU için:
+#   pip install torch torchvision
+# YOLO karşılaştırması için (isteğe bağlı):
+#   pip install ultralytics

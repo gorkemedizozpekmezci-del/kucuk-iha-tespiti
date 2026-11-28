@@ -1,0 +1,209 @@
+"""Uçtan uca dedektör: aday üretimi (klasik) + kırpıntı + hafif CNN.
+
+Çıkarım arka uçları:
+  torch  : PyTorch (CPU ya da GPU)
+  opencv : OpenCV DNN modülü, ONNX modelinden (ek kütüphane gerektirmez)
+  ort    : ONNX Runtime (CPU)
+"""
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+
+from .boxes import scale_box
+from .candidates import CandidateGenerator
+from .crops import crop_patch
+from .model import DroneNet
+
+
+@dataclass
+class Detection:
+    box: tuple      # (x, y, w, h) orijinal kare koordinatlarında
+    prob: float     # drone olasılığı
+    source: str     # adayı üreten kaynak: tophat / motion
+
+
+def load_checkpoint(run_dir, device="cpu"):
+    ck = torch.load(Path(run_dir) / "best.pt", map_location=device, weights_only=False)
+    mcfg = ck["cfg"]["model"]
+    m = DroneNet(len(ck["classes"]), tuple(mcfg["widths"]), mcfg["dropout"]).to(device).eval()
+    m.load_state_dict(ck["model"])
+    return m, ck["classes"]
+
+
+def export_onnx(run_dir):
+    """best.pt -> model.onnx (yığın boyutu değişken). Zaten varsa yeniden üretmez."""
+    run_dir = Path(run_dir)
+    path = run_dir / "model.onnx"
+    if path.exists() and path.stat().st_mtime > (run_dir / "best.pt").stat().st_mtime:
+        return path
+    model, _ = load_checkpoint(run_dir)
+    x = torch.zeros(1, 3, 64, 64)
+    torch.onnx.export(model, x, str(path), input_names=["input"], output_names=["logits"],
+                      dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}}, opset_version=17, dynamo=False)
+    return path
+
+
+def to_blob(crops):
+    """BGR uint8 kırpıntılar -> NCHW float32, RGB, [-1, 1] (eğitimdeki normalizasyonla aynı)."""
+    return cv2.dnn.blobFromImages(crops, scalefactor=1 / 127.5, size=(64, 64),
+                                  mean=(127.5, 127.5, 127.5), swapRB=True, crop=False)
+
+
+def softmax(z):
+    z = z - z.max(1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(1, keepdims=True)
+
+
+class Classifier:
+    def __init__(self, run_dir, backend="torch", device="cpu", threads=None):
+        self.backend = backend
+        _, self.classes = load_checkpoint(run_dir)
+        if backend == "torch":
+            if threads:
+                torch.set_num_threads(threads)
+            self.device = device
+            self.model, _ = load_checkpoint(run_dir, device)
+        elif backend == "opencv":
+            self.net = cv2.dnn.readNetFromONNX(str(export_onnx(run_dir)))
+            if threads:
+                cv2.setNumThreads(threads)
+        elif backend == "ort":
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            if threads:
+                so.intra_op_num_threads = threads
+            self.sess = ort.InferenceSession(str(export_onnx(run_dir)), so, providers=["CPUExecutionProvider"])
+        else:
+            raise ValueError(backend)
+
+    def __call__(self, blob):
+        """blob: NCHW float32 -> sınıf olasılıkları (N, K)"""
+        if len(blob) == 0:
+            return np.zeros((0, len(self.classes)), np.float32)
+        if self.backend == "torch":
+            with torch.no_grad():
+                logits = self.model(torch.from_numpy(blob).to(self.device)).cpu().numpy()
+        elif self.backend == "opencv":
+            self.net.setInput(blob)
+            logits = self.net.forward()
+        else:
+            logits = self.sess.run(None, {"input": blob})[0]
+        return softmax(logits)
+
+
+def merge_detections(dets, pad=0.5):
+    """Birbirine yakın drone tespitlerini tek kutuda birleştir.
+
+    Büyük (yakın) bir drone'da aday üretici pervane, gövde gibi parçaları ayrı
+    ayrı bulur; sınıflandırıcı hepsine drone der. Her kutu her yönden `pad`
+    oranında genişletilir; genişletilmiş kutuları kesişen tespitler aynı gruba
+    girer (birleşim-bul), grubun kutusu üyelerinin birleşimi, olasılığı en
+    yükseğidir. Kutu düzeyinde morfolojik kapamaya benzer.
+    """
+    n = len(dets)
+    if n < 2:
+        return dets
+    exp = []
+    for d in dets:
+        x, y, w, h = d.box
+        px, py = w * pad, h * pad
+        exp.append((x - px, y - py, x + w + px, y + h + py))
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = exp[i], exp[j]
+            if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                parent[find(i)] = find(j)
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(dets[i])
+    out = []
+    for g in groups.values():
+        x0 = min(d.box[0] for d in g)
+        y0 = min(d.box[1] for d in g)
+        x1 = max(d.box[0] + d.box[2] for d in g)
+        y1 = max(d.box[1] + d.box[3] for d in g)
+        best = max(g, key=lambda d: d.prob)
+        out.append(Detection((x0, y0, x1 - x0, y1 - y0), best.prob, best.source))
+    return out
+
+
+def motion_ratio(diff, box, pad=1.0):
+    """Kutu içindeki kare farkı ortalamasının çevresindeki halkadaki ortalamaya oranı: m_iç / (m_halka + 1).
+
+    Hareket eden bir drone kutunun içinde büyük fark üretir, çevresi (gökyüzü) durgundur: oran büyük.
+    Sabit bir dal ucu ya da bina kenarı farkta hiç görünmez; rüzgârda sallanan yapraklar içte ve
+    çevrede benzer fark üretir: oran küçük. Kamera hareketi tüm kareyi etkilediği için oran onu da
+    kısmen dengeler.
+    """
+    x, y, w, h = box
+    H, W = diff.shape
+    px, py = int(w * pad) + 2, int(h * pad) + 2
+    ix0, iy0, ix1, iy1 = max(x, 0), max(y, 0), min(x + w, W), min(y + h, H)
+    ox0, oy0, ox1, oy1 = max(x - px, 0), max(y - py, 0), min(x + w + px, W), min(y + h + py, H)
+    inner = diff[iy0:iy1, ix0:ix1]
+    outer = diff[oy0:oy1, ox0:ox1]
+    if inner.size == 0:
+        return 0.0
+    s_in = float(inner.sum())
+    n_ring = outer.size - inner.size
+    m_ring = (float(outer.sum()) - s_in) / n_ring if n_ring > 0 else 0.0
+    return (s_in / inner.size) / (m_ring + 1.0)
+
+
+class Detector:
+    """Kare kare çağrılır. Hareket kaynağı için önceki kareyi aday üretici hatırlar.
+
+    motion_min: None değilse (yalnız video) drone tespiti ancak hareket oranı (bkz. motion_ratio) bu
+    değerden büyükse kabul edilir; önceki kare yoksa (tek görüntü, videonun ilk karesi) koşul uygulanmaz.
+    """
+
+    def __init__(self, cand_cfg, run_dir, backend="torch", device="cpu", threads=None, threshold=0.5,
+                 merge_pad=0.5, motion_min=None):
+        self.cfg = cand_cfg
+        self.gen = CandidateGenerator(cand_cfg)
+        self.clf = Classifier(run_dir, backend, device, threads)
+        self.drone_idx = self.clf.classes.index("drone")
+        self.threshold = threshold
+        self.merge_pad = merge_pad  # None = birleştirme yok
+        self.motion_min = motion_min
+        self.timings = {}
+
+    def reset(self):
+        self.gen.reset()
+
+    def __call__(self, frame):
+        c = self.cfg["crop"]
+        t0 = time.perf_counter()
+        prev = self.gen.prev_gray
+        cands, scale = self.gen(frame)
+        t1 = time.perf_counter()
+        boxes = [scale_box(cd.box, scale) for cd in cands]
+        crops = [crop_patch(frame, b, c["pad_ratio"], c["min_size"], c["out_size"])[0] for b in boxes]
+        blob = to_blob(crops) if crops else np.zeros((0, 3, 64, 64), np.float32)
+        t2 = time.perf_counter()
+        probs = self.clf(blob)
+        t3 = time.perf_counter()
+        self.timings = {"aday": t1 - t0, "kırpma": t2 - t1, "cnn": t3 - t2, "toplam": t3 - t0, "n_aday": len(cands)}
+        dets = [Detection(b, float(p[self.drone_idx]), cd.source)
+                for b, p, cd in zip(boxes, probs, cands) if p[self.drone_idx] >= self.threshold]
+        if self.merge_pad is not None:
+            dets = merge_detections(dets, self.merge_pad)
+        gray = self.gen.debug.get("gray")
+        if self.motion_min is not None and dets and prev is not None and prev.shape == gray.shape:
+            diff = cv2.absdiff(gray, prev)
+            dets = [d for d in dets
+                    if motion_ratio(diff, tuple(int(round(v * scale)) for v in d.box)) >= self.motion_min]
+        return dets, probs, boxes
