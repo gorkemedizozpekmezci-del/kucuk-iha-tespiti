@@ -497,6 +497,19 @@ olasılığı < 0,5 verdiyse **"CNN reddetti"** (sınıflandırıcının hatası
   drone yok), kapanışta YOLO11n ile karşılaştırmalı özet.
 - 1080p girişte demo hızı 26–34 ms / kare (aday üretimi 960 px genişlikte çalışıyor), yani 29–38 FPS.
 
+### Yer kontrol istasyonu arayüzü
+
+- `scripts/gcs.py` (tkinter, ek bağımlılık yok), `yki.bat`. Tespit hattı demo ile aynı; üstüne basit iz takibi (merkez
+  uzaklığına göre açgözlü eşleştirme, kapı = max(40 px, 2,5 × kutunun uzun kenarı), 12 kare görülmeyen iz silinir).
+  Numara yalnız zamansal doğrulamadan geçen ize verilir, böylece kısa ömürlü yanlış alarmlar numara tüketmez.
+- Durum: aktif onaylı hedef (son 5 karede görülmüş) varsa UYARI (yanıp söner), yalnız doğrulanmamış tespit varsa
+  DOĞRULANIYOR, yoksa TEMİZ. Olay günlüğü: kaynak açıldı, HEDEF-n onaylandı (güven, konum), HEDEF-n izden düştü
+  (izlenme süresi, en yüksek güven), kayıt başladı / durdu; her oturum `outputs/gcs/olay_gunlugu_*.txt`.
+- Masaüstü test videosunda (DUT video19, 1280×720) hedef ilk 0,1 sn içinde HEDEF-1 olarak onaylandı ve video boyunca
+  denenen ilk 160 karede aynı numarayla izlendi.
+- Açısal sapma (`--hfov`): f = (W/2) / tan(hfov/2), az = atan((x − W/2) / f), el = atan((H/2 − y) / f). Mercek bozulması
+  ve kamera yönelimi hesaba katılmaz.
+
 ### Depo
 
 - Varsayılan model depoda: `models/cnn3mb/` (`best.pt` 0,6 MB, `model.onnx`); veri seti indirmeden demo çalışır.

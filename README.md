@@ -77,6 +77,23 @@ Kendi videonuzda en iyi sonuç için: sabit kamera (tripod), drone gökyüzü ö
 videolarında seçildi; elde çekilmiş videoda gerçek drone'u eliyorsa `--motion-min -1` ile kapatılabilir. Bina / ağaç önündeki
 drone'lar bu sistemin bilinen sınırıdır.
 
+## Yer kontrol istasyonu arayüzü (sunum)
+
+```powershell
+python scripts/gcs.py                       # ya da yki.bat'a çift tıklayın; "Video aç" ile dosya seçin
+python scripts/gcs.py --input video.mp4
+python scripts/gcs.py --camera 0 --hfov 62  # web kamerası; yatay görüş açısı verilirse azimut / yükseliş gösterilir
+```
+
+Aynı tespit hattının üstüne izleme ekranı: onaylanan tespitlere kalıcı numara (HEDEF-1, HEDEF-2, ...) ve iz kuyruğu,
+TEMİZ / DOĞRULANIYOR / UYARI durum paneli, en güvenilir hedefin büyütülmüş görüntüsü, iz tablosu, FPS ve aşama süreleri,
+zaman damgalı olay günlüğü. CNN eşiği ve hareket koşulu arayüzden değiştirilebilir; "Kayıt" işaretli videoyu, olay günlüğü
+her oturumu `outputs/gcs/` altına yazar. Tuşlar: boşluk duraklat, `o` video aç, `r` baştan, `p` ara çıktılar, `f` tam ekran,
+`q` çık.
+
+Bu bir sunum arayüzüdür, sahada denenmiş bir savunma sistemi değildir. Konumlar görüntü pikseli cinsindendir; azimut /
+yükseliş yalnız `--hfov` ile ve kamera eksenine göre yaklaşık olarak hesaplanır; mesafe ve coğrafi konum hesaplanmaz.
+
 ## Veri
 
 Veri setleri depoya eklenmez; aşağıdaki klasörlere indirilir.
@@ -142,6 +159,7 @@ src/drone/    kütüphane kodu
   evaluate.py     boyuta ve arka plana göre yakalama oranı
 scripts/      çalıştırılabilir betikler (veri hazırlama, eğitim, değerlendirme, demo)
 demo.bat      Windows'ta çift tıklayınca demo (dosya seçme penceresi)
+yki.bat       Windows'ta çift tıklayınca yer kontrol istasyonu arayüzü (scripts/gcs.py)
 docs/         deney notları ve grafikler
 tests/        duman testi
 data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
