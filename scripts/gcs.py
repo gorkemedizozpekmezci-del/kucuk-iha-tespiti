@@ -49,6 +49,7 @@ BGR = {"red": (77, 72, 229), "amber": (23, 163, 232), "cand": (140, 140, 140), "
        "reticle": (170, 170, 170), "red_dim": (39, 36, 122)}
 LOST_AFTER = 12   # bu kadar kare görülmeyen iz silinir
 ACTIVE_WITHIN = 5  # son bu kadar karede görülen onaylı iz "aktif" sayılır
+SHOW_LOST_AFTER = 3  # tek tük kaçırılan kareler etiketi oynatmasın
 
 
 def center(b):
@@ -168,9 +169,11 @@ class GCS:
         self.last_frame, self.log_file, self.blink = None, None, False
         self._photo = self._target_photo = None
         self.build_ui()
+        self.box = self.video_box()
         self.show_placeholder("Kaynak secin:  Video ac (O)  ya da  Kamera")
         self.log("Sistem hazır. Model: cnn3mb (0,59 MB), CPU, "
                  f"{args.threads} iş parçacığı, eşik {args.threshold:.2f}", "accent")
+        self.center_window()
         self.tick()
 
     # ---------- arayüz ----------
@@ -193,7 +196,7 @@ class GCS:
                      font=("Segoe UI", 9, "bold"))
         st.map("Treeview", background=[("selected", "#2a3946")])
 
-        top = tk.Frame(r, bg=C["bg"])
+        top = self.top = tk.Frame(r, bg=C["bg"])
         top.pack(fill="x", padx=12, pady=(10, 6))
         tk.Label(top, text="KÜÇÜK İHA TESPİT SİSTEMİ", bg=C["bg"], fg=C["text"],
                  font=("Segoe UI", 15, "bold")).pack(side="left")
@@ -209,12 +212,12 @@ class GCS:
         body.pack(fill="both", expand=True, padx=12, pady=(0, 10))
         left = tk.Frame(body, bg=C["bg"])
         left.pack(side="left", fill="both", expand=True)
-        right = tk.Frame(body, bg=C["bg"])
+        right = self.right = tk.Frame(body, bg=C["bg"])
         right.pack(side="right", fill="y", padx=(12, 0))
 
         self.video = tk.Label(left, bg="black", bd=0)
         self.video.pack(anchor="nw")
-        bar = tk.Frame(left, bg=C["bg"])
+        bar = self.bar = tk.Frame(left, bg=C["bg"])
         bar.pack(fill="x", pady=(8, 0))
         ttk.Button(bar, text="Video aç (O)", command=self.open_file).pack(side="left")
         ttk.Button(bar, text="Kamera", command=self.open_camera).pack(side="left", padx=(6, 0))
@@ -230,7 +233,7 @@ class GCS:
                                ("Hareket koşulu", self.v_motion, self.on_motion),
                                ("Kayıt", self.v_record, self.on_record), ("Sesli uyarı", self.v_sound, None)):
             ttk.Checkbutton(bar, text=text, variable=var, command=cmd).pack(side="left", padx=(12, 0))
-        thr = tk.Frame(left, bg=C["bg"])
+        thr = self.thr = tk.Frame(left, bg=C["bg"])
         thr.pack(fill="x", pady=(6, 0))
         tk.Label(thr, text="CNN eşiği", bg=C["bg"], fg=C["muted"]).pack(side="left")
         self.v_thr = tk.DoubleVar(value=self.args.threshold)
@@ -304,6 +307,25 @@ class GCS:
         r.bind("q", lambda e: self.quit())
         r.bind("<Escape>", lambda e: self.quit())
         r.protocol("WM_DELETE_WINDOW", self.quit)
+
+    def video_box(self):
+        """Video alanının en büyük boyutu: ekrana sığacak şekilde, sağ sütun ve denetimler düşülerek."""
+        if self.args.width:
+            return self.args.width, 10 ** 6
+        r = self.root
+        r.update_idletasks()
+        sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
+        chrome = self.top.winfo_reqheight() + self.bar.winfo_reqheight() + self.thr.winfo_reqheight()
+        avail_w = sw - self.right.winfo_reqwidth() - 60
+        avail_h = sh - chrome - 140  # pencere başlığı, görev çubuğu, kenar boşlukları
+        w = int(min(avail_w, avail_h * 16 / 9))
+        return max(640, w), max(360, avail_h)
+
+    def center_window(self):
+        r = self.root
+        r.update_idletasks()
+        x = max(0, (r.winfo_screenwidth() - r.winfo_reqwidth()) // 2)
+        r.geometry(f"+{x}+0")
 
     # ---------- olaylar ----------
     def log(self, text, color=None, t_video=None):
@@ -458,10 +480,11 @@ class GCS:
         self.update_status()
 
     def draw(self, frame, boxes, probs, t):
-        W = self.args.width
-        s = W / frame.shape[1]
-        vis = cv2.resize(frame, (W, int(round(frame.shape[0] * s))), interpolation=cv2.INTER_AREA)
-        H = vis.shape[0]
+        bw, bh = self.box
+        s = min(bw / frame.shape[1], bh / frame.shape[0])
+        W, H = int(round(frame.shape[1] * s)), int(round(frame.shape[0] * s))
+        vis = cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA)
+        fs = 0.48 * max(1.0, W / 960)  # yazı boyutu video alanıyla büyür
         sb = lambda b: tuple(v * s for v in b)  # noqa: E731
 
         cx, cy = W // 2, H // 2  # merkez artı işareti
@@ -476,22 +499,23 @@ class GCS:
         for tr in self.tracker.tentative():
             x, y, w, h = (int(round(v)) for v in sb(tr.box))
             cv2.rectangle(vis, (x, y), (x + w, y + h), BGR["amber"], 1, cv2.LINE_AA)
-            tag(vis, f"? {tr.prob:.2f}", (x, y - 6), BGR["amber"], 0.42)
+            tag(vis, f"? {tr.prob:.2f}", (x, y - 6), BGR["amber"], 0.88 * fs)
         for tr in self.tracker.active():
             pts = np.array([(px * s, py * s) for px, py in tr.trail], np.int32)
             if len(pts) > 1:
                 cv2.polylines(vis, [pts], False, BGR["red_dim"], 1, cv2.LINE_AA)
             b = sb(tr.box)
-            col = BGR["red"] if tr.misses == 0 else BGR["red_dim"]
-            brackets(vis, b, col, 2)
-            tag(vis, f"HEDEF-{tr.id} {tr.prob:.2f}" + ("" if tr.misses == 0 else " (kayip?)"),
-                (b[0] - 4, b[1] - 10), col)
+            lost = tr.misses >= SHOW_LOST_AFTER
+            col = BGR["amber"] if lost else BGR["red"]
+            brackets(vis, b, col, 1 if lost else 2)
+            tag(vis, f"HEDEF-{tr.id} {tr.prob:.2f}" + (" (kayip?)" if lost else ""), (b[0] - 4, b[1] - 10), col, fs)
         live = self.kind == "camera"
         hud = ("CANLI " if live else f"VIDEO {fmt_t(t)} ") + datetime.datetime.now().strftime("%H:%M:%S")
-        tag(vis, hud, (8, H - 10), (220, 220, 220), 0.45)
+        tag(vis, hud, (8, H - 10), (220, 220, 220), fs)
         if self.writer is not None or self.v_record.get():
-            cv2.circle(vis, (W - 60, H - 15), 5, BGR["red"], -1, cv2.LINE_AA)
-            tag(vis, "KAYIT", (W - 50, H - 10), (220, 220, 220), 0.45)
+            (tw, _), _ = cv2.getTextSize("KAYIT", cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+            cv2.circle(vis, (W - tw - 22, H - 15), 5, BGR["red"], -1, cv2.LINE_AA)
+            tag(vis, "KAYIT", (W - tw - 10, H - 10), (220, 220, 220), fs)
         return vis
 
     def record(self, vis):
@@ -512,8 +536,8 @@ class GCS:
         self.video.configure(image=self._photo)
 
     def show_placeholder(self, text):
-        W = self.args.width
-        img = np.full((int(W * 9 / 16), W, 3), 12, np.uint8)
+        W = self.box[0]
+        img = np.full((min(self.box[1], int(W * 9 / 16)), W, 3), 12, np.uint8)
         (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 1)
         cv2.putText(img, text, ((W - tw) // 2, img.shape[0] // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
                     (150, 150, 150), 1, cv2.LINE_AA)
@@ -561,7 +585,7 @@ class GCS:
             az, el = self.angles(cx, cy, frame.shape)
             lines.append(f"az/el   {az:+.1f}° / {el:+.1f}°")
         lines.append(f"izlenme {tr.duration:.1f} sn")
-        if tr.misses:
+        if tr.misses >= SHOW_LOST_AFTER:
             lines.append(f"son {tr.misses} karede görülmedi")
         self.target_txt.configure(text="\n".join(lines))
 
@@ -634,7 +658,7 @@ def main():
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--motion-min", type=float, default=0.75, help="<0 = hareket koşulu kapalı")
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--width", type=int, default=960, help="video alanı genişliği (px)")
+    ap.add_argument("--width", type=int, help="video alanı genişliği (px); verilmezse ekrana göre seçilir")
     ap.add_argument("--hfov", type=float, help="kameranın yatay görüş açısı (derece); verilirse az/el gösterilir")
     args = ap.parse_args()
 
