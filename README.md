@@ -11,6 +11,8 @@ YZM209 – Sayısal Görüntü İşleme, 2026-2027 Güz · Görkem Ediz Özpekme
    (146 bin parametre, **0,59 MB**, OpenCV DNN ile çıkarım).
 3. **Son işlemler:** yakın tespitleri birleştirme, videoda hareket oranı koşulu ve zamansal doğrulama (son 5 karenin 3'ü).
 
+![Tespit hattı aşama aşama](docs/figures/asamalar.png)
+
 ![Uçtan uca CPU hızı](docs/figures/hiz.png)
 
 ## Sonuçlar (özet)
@@ -105,6 +107,7 @@ python scripts/demo.py                                              # dosya seç
 python scripts/demo.py --input video.mp4 --show --panels            # belirli bir video, canlı
 python scripts/demo.py --input video.mp4 --out outputs/demo/cikti.mp4 --panels   # açıklamalı video kaydet
 python scripts/demo.py --camera 0 --show                            # web kamerası, q ile çık
+python scripts/demo.py --input "rtsp://kullanici:sifre@192.168.1.10:554/stream1" --show   # IP / güvenlik kamerası
 python scripts/run_candidates.py --input resim.jpg --show --debug   # yalnız aday aşaması, ara çıktılarla
 ```
 
@@ -122,15 +125,23 @@ drone'lar bu sistemin bilinen sınırıdır.
 python scripts/gcs.py                       # ya da yki.bat'a çift tıklayın; "Video aç" ile dosya seçin
 python scripts/gcs.py --input video.mp4
 python scripts/gcs.py --camera 0 --hfov 62  # web kamerası; yatay görüş açısı verilirse azimut / yükseliş gösterilir
+python scripts/gcs.py --input "rtsp://kullanici:sifre@192.168.1.10:554/stream1"   # ya da arayüzde "IP kamera"
 ```
 
 Aynı tespit hattının üstüne izleme ekranı: onaylanan tespitlere kalıcı numara (HEDEF-1, HEDEF-2, ...) ve iz kuyruğu,
+Kalman filtresiyle (sabit hız) kaçırılan karelerde konum tahmini, hız / yön ve 1 sn'lik tahmini rota (temiz havada iz
+kopması 13 → 7; ayrıntı deney notlarında),
 TEMİZ / DOĞRULANIYOR / UYARI durum paneli, en güvenilir hedefin büyütülmüş görüntüsü, iz tablosu, FPS ve aşama süreleri,
 zaman damgalı olay günlüğü, algılanan görüş koşulu. CNN eşiği, hareket koşulu ve görüş modu (Otomatik / Kapalı / Gece /
 Sis / Yağış) arayüzden değiştirilebilir. "Yapay hava (test)" seçimi açılan videoya canlı olarak sis, gece, yağmur ya da
 kar ekler (sunumda kötü havayı göstermek için; gerçek hava değildir). "Kayıt" işaretli videoyu, olay günlüğü
 her oturumu `outputs/gcs/` altına yazar. Tuşlar: boşluk duraklat, `o` video aç, `r` baştan, `p` ara çıktılar, `f` tam ekran,
 `q` çık.
+
+IP / güvenlik kameraları RTSP (ya da HTTP) akış adresiyle açılır. Canlı kaynakta (kamera, RTSP) okuma ayrı bir iş
+parçacığında yapılır ve yalnız en son kare işlenir: tespit kamera hızından yavaşsa gecikme birikmez. Adresteki kullanıcı
+adı / şifre ekranda ve olay günlüğünde gösterilmez. (Gerçek bir IP kamerayla denenmedi; akış yolu yerel HTTP akışıyla
+sınandı.)
 
 Bu bir sunum arayüzüdür, sahada denenmiş bir savunma sistemi değildir. Konumlar görüntü pikseli cinsindendir; azimut /
 yükseliş yalnız `--hfov` ile ve kamera eksenine göre yaklaşık olarak hesaplanır; mesafe ve coğrafi konum hesaplanmaz.
@@ -188,6 +199,11 @@ python scripts/train_cnn.py --config configs/cnn_weather_ft.yaml --name cnn3mb_h
 python scripts/eval_weather.py --run models/cnn3mb_tumhava --enhance auto --tag ours_nihai  # nihai
 python scripts/eval_weather.py --system yolo --tag yolo
 python scripts/eval_real_videos.py --run models/cnn3mb_tumhava --enhance auto --tag tumhava  # Pexels, nitel
+
+# İz takibi (Kalman) ve aşama figürü
+python scripts/eval_tracking.py --tag temiz
+python scripts/eval_tracking.py --run models/cnn3mb_tumhava --config configs/tum_hava.yaml --weather kar --severity 2 --tag kar2
+python scripts/make_pipeline_figure.py --video video19 --frame 60
 ```
 
 ## Klasör yapısı
@@ -204,6 +220,7 @@ src/drone/    kütüphane kodu
   model.py        hafif CNN (DroneNet)
   detector.py     uçtan uca dedektör, ONNX/OpenCV DNN çıkarımı, birleştirme, hareket oranı koşulu
   temporal.py     zamansal doğrulama
+  tracking.py     iz takibi, Kalman filtresi (sabit hız), hız / yön
   weather.py      yapay sis / gece / yağmur / kar (test ve veri artırma)
   visibility.py   görüş koşulu tahmini ve uyarlama (zamansal minimum, gece eşiği)
   datasets.py     DUT, FBD-SV-2024 okuyucuları
@@ -227,6 +244,7 @@ data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
 | Otsu ve sigma eşikleme | 10 |
 | Top-hat, black-hat, açma, kapama, bağlı bileşenler | 11 |
 | Görüntü piramidi | 12 |
+| Kalman filtresi ile iz takibi (sabit hız modeli) | ders dışı ek |
 | Zamansal minimum (kar / yağmur), gürültü tahmini (Immerkær filtresi), atmosferik saçılma modeli (yapay sis) | 7–8, 11 |
 | Hafif CNN, dropout, veri artırma, erken durdurma | Derin Öğrenmeye Giriş |
 

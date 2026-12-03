@@ -2,7 +2,8 @@
 
 Tespit hattı demo.py ile aynıdır (klasik aday üretimi + hafif CNN + hareket koşulu + zamansal doğrulama 3/5).
 Üstüne şunlar eklenir:
-  - iz takibi: onaylanan tespitlere kalıcı numara (HEDEF-1, HEDEF-2, ...), iz kuyruğu, izlenme süresi
+  - iz takibi (src/drone/tracking.py): onaylanan tespitlere kalıcı numara (HEDEF-1, HEDEF-2, ...), Kalman filtresiyle
+    kaçırılan karelerde konum tahmini, hız / yön ve 1 sn'lik tahmini rota, iz kuyruğu, izlenme süresi
   - durum paneli: TEMİZ / DOĞRULANIYOR / UYARI (aktif onaylı hedef varken yanıp söner)
   - hedef görüntüsü: en güvenilir hedefin büyütülmüş kırpıntısı ve bilgileri
   - iz tablosu, sistem paneli (FPS, aşama süreleri, aday sayısı), zaman damgalı olay günlüğü
@@ -26,7 +27,7 @@ import time
 import tkinter as tk
 from collections import deque
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, simpledialog, ttk
 from types import SimpleNamespace
 
 import cv2
@@ -37,9 +38,10 @@ from PIL import Image, ImageTk
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from demo import IMG_EXT, VID_EXT, Source, side_panels  # noqa: E402
+from demo import IMG_EXT, VID_EXT, Source, is_stream, side_panels  # noqa: E402
 from drone.detector import Detector  # noqa: E402
 from drone.temporal import TemporalFilter  # noqa: E402
+from drone.tracking import ACTIVE_WITHIN, Tracker, center  # noqa: E402
 from drone.visibility import LABELS, Visibility  # noqa: E402
 from drone.weather import WeatherSim  # noqa: E402
 
@@ -56,91 +58,11 @@ SIM_CHOICES = {"Yok": None, "Sis (orta)": ("sis", 2), "Sis (yoğun)": ("sis", 3)
                "Kar (orta)": ("kar", 2), "Kar (yoğun)": ("kar", 3)}
 VIS_FIX = {"gece": "yalnız bilgi", "sis": "yalnız bilgi", "yagis": "zamansal minimum"}  # bkz. configs/default.yaml enhance
 VIS_ASCII = {"gece": "GECE", "sis": "SIS", "yagis": "YAGMUR/KAR"}
-LOST_AFTER = 12   # bu kadar kare görülmeyen iz silinir
-ACTIVE_WITHIN = 5  # son bu kadar karede görülen onaylı iz "aktif" sayılır
 SHOW_LOST_AFTER = 3  # tek tük kaçırılan kareler etiketi oynatmasın
-
-
-def center(b):
-    return b[0] + b[2] / 2, b[1] + b[3] / 2
 
 
 def fmt_t(t):
     return f"{int(t // 60):02d}:{t % 60:04.1f}"
-
-
-class Track:
-    def __init__(self, box, prob, t):
-        self.box, self.prob, self.max_prob = box, prob, prob
-        self.first_t = self.last_t = t
-        self.misses = 0
-        self.trail = deque([center(box)], maxlen=60)
-        self.id = None          # zamansal doğrulamadan geçince verilir
-        self.confirmed_now = False
-
-    @property
-    def duration(self):
-        return self.last_t - self.first_t
-
-
-class Tracker:
-    """Merkez uzaklığına göre açgözlü eşleştirme; onaylanan izlere sıradaki numara verilir."""
-
-    def __init__(self):
-        self.tracks, self.next_id = [], 1
-
-    def reset(self):
-        self.tracks, self.next_id = [], 1
-
-    def _confirm(self, tr, events):
-        if tr.confirmed_now and tr.id is None:
-            tr.id = self.next_id
-            self.next_id += 1
-            events.append(("onay", tr))
-
-    def update(self, dets, conf_set, t):
-        events = []
-        pairs = []
-        for ti, tr in enumerate(self.tracks):
-            tx, ty = center(tr.box)
-            gate = max(40.0, 2.5 * max(tr.box[2], tr.box[3]))
-            for di, (b, _) in enumerate(dets):
-                cx, cy = center(b)
-                d = math.hypot(cx - tx, cy - ty)
-                if d <= gate:
-                    pairs.append((d, ti, di))
-        used_t, used_d = set(), set()
-        for _, ti, di in sorted(pairs):
-            if ti in used_t or di in used_d:
-                continue
-            used_t.add(ti)
-            used_d.add(di)
-            tr, (b, p) = self.tracks[ti], dets[di]
-            tr.box, tr.prob, tr.max_prob, tr.last_t, tr.misses = b, p, max(tr.max_prob, p), t, 0
-            tr.trail.append(center(b))
-            tr.confirmed_now = tuple(b) in conf_set
-            self._confirm(tr, events)
-        for ti, tr in enumerate(self.tracks):
-            if ti not in used_t:
-                tr.misses += 1
-                tr.confirmed_now = False
-        for di, (b, p) in enumerate(dets):
-            if di not in used_d:
-                tr = Track(b, p, t)
-                tr.confirmed_now = tuple(b) in conf_set
-                self._confirm(tr, events)
-                self.tracks.append(tr)
-        for tr in [tr for tr in self.tracks if tr.misses > LOST_AFTER]:
-            self.tracks.remove(tr)
-            if tr.id is not None:
-                events.append(("kayip", tr))
-        return events
-
-    def active(self):
-        return [tr for tr in self.tracks if tr.id is not None and tr.misses <= ACTIVE_WITHIN]
-
-    def tentative(self):
-        return [tr for tr in self.tracks if tr.id is None and tr.misses == 0]
 
 
 def brackets(img, box, color, t=2):
@@ -174,7 +96,7 @@ class GCS:
         self.sim = None  # yapay hava (sunum / test için)
         classes = self.det.clf.classes
         self.bird_idx = classes.index("bird") if "bird" in classes else None
-        self.tf, self.tracker = TemporalFilter(5, 3), Tracker()
+        self.tf, self.tracker = TemporalFilter(5, 3), Tracker(kalman=not args.no_kalman)
         self.source = self.it = self.job = self.writer = None
         self.kind = self.value = None
         self.paused, self.frame_idx, self.times = False, 0, deque(maxlen=30)
@@ -233,6 +155,7 @@ class GCS:
         bar.pack(fill="x", pady=(8, 0))
         ttk.Button(bar, text="Video aç (O)", command=self.open_file).pack(side="left")
         ttk.Button(bar, text="Kamera", command=self.open_camera).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="IP kamera", command=self.open_stream).pack(side="left", padx=(6, 0))
         self.pause_btn = ttk.Button(bar, text="Duraklat (Boşluk)", command=self.toggle_pause)
         self.pause_btn.pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Baştan (R)", command=self.restart).pack(side="left", padx=(6, 0))
@@ -292,15 +215,16 @@ class GCS:
         self.target_txt.pack(side="left", fill="both", expand=True, padx=(10, 0))
 
         s = section("İZLER")
-        cols = ("iz", "durum", "konum", "boyut", "guven", "sure")
+        cols = ("iz", "durum", "konum", "hiz", "guven", "sure")
         self.table = ttk.Treeview(s, columns=cols, show="headings", height=5)
         for c, t, w in zip(cols, ("İz", "Durum", "Konum (px)" if not self.args.hfov else "Az / El (°)",
-                                  "Boyut", "Güven", "Süre"), (78, 92, 96, 62, 50, 50)):
+                                  "Hız / yön", "Güven", "Süre"), (74, 84, 90, 100, 46, 46)):
             self.table.heading(c, text=t)
             self.table.column(c, width=w, anchor="w")
         self.table.tag_configure("onay", foreground=C["red"])
         self.table.tag_configure("dogrula", foreground=C["amber"])
         self.table.tag_configure("kayip", foreground=C["muted"])
+        self.table.tag_configure("tahmin", foreground=C["amber"])
         self.table.pack(fill="x", padx=10, pady=(0, 8))
 
         s = section("SİSTEM")
@@ -407,11 +331,24 @@ class GCS:
 
     def open_file(self):
         pat = " ".join(f"*{e}" for e in sorted(VID_EXT | IMG_EXT))
-        init = str(Path(self.value).parent) if self.kind == "input" else str(Path.home() / "Desktop")
+        init = (str(Path(self.value).parent) if self.kind == "input" and not is_stream(self.value)
+                else str(Path.home() / "Desktop"))
         path = filedialog.askopenfilename(parent=self.root, title="Video ya da görüntü seçin", initialdir=init,
                                           filetypes=[("Video / görüntü", pat), ("Tüm dosyalar", "*.*")])
         if path:
             self.start("input", path)
+
+    def open_stream(self):
+        """IP / güvenlik kamerası: RTSP ya da HTTP akış adresi (kullanıcı adı / şifre adreste olabilir, gösterilmez)."""
+        url = simpledialog.askstring(
+            "IP kamera", "Akış adresi (ör. rtsp://kullanici:sifre@192.168.1.10:554/stream1):",
+            parent=self.root, initialvalue=getattr(self, "_last_url", "rtsp://"))
+        self.root.focus_set()
+        if url and is_stream(url.strip()):
+            self._last_url = url.strip()
+            self.log("Akışa bağlanılıyor...", "muted")
+            self.root.update_idletasks()
+            self.start("input", self._last_url)
 
     def open_camera(self):
         self.start("camera", self.args.camera if self.args.camera is not None else 0)
@@ -485,7 +422,10 @@ class GCS:
             frame, _, _ = next(self.it)
         except StopIteration:
             self.it = None
-            self.log("Kaynak sona erdi (R: baştan, O: başka video)", "muted")
+            if self.source is not None and self.source.kind in ("camera", "stream"):
+                self.log("Bağlantı kesildi (R: yeniden bağlan)", "red")
+            else:
+                self.log("Kaynak sona erdi (R: baştan, O: başka video)", "muted")
             self.update_status()
             return
         self.process(frame)
@@ -547,6 +487,7 @@ class GCS:
             x, y, w, h = (int(round(v)) for v in sb(tr.box))
             cv2.rectangle(vis, (x, y), (x + w, y + h), BGR["amber"], 1, cv2.LINE_AA)
             tag(vis, f"? {tr.prob:.2f}", (x, y - 6), BGR["amber"], 0.88 * fs)
+        fps = self.source.fps if self.source is not None else 25
         for tr in self.tracker.active():
             pts = np.array([(px * s, py * s) for px, py in tr.trail], np.int32)
             if len(pts) > 1:
@@ -554,9 +495,18 @@ class GCS:
             b = sb(tr.box)
             lost = tr.misses >= SHOW_LOST_AFTER
             col = BGR["amber"] if lost else BGR["red"]
+            spd, _ = tr.speed_heading(fps)
+            if spd > 10:  # tahmini rota: sabit hızla 1 sn sonrası (kesik çizgi)
+                c0 = np.array(center(tr.box)) * s
+                c1 = np.array(tr.future(fps)) * s
+                for k in range(0, 10, 2):
+                    a, e = c0 + (c1 - c0) * k / 10, c0 + (c1 - c0) * (k + 1) / 10
+                    cv2.line(vis, tuple(int(v) for v in a), tuple(int(v) for v in e), col, 1, cv2.LINE_AA)
+                cv2.circle(vis, tuple(int(v) for v in c1), 4, col, 1, cv2.LINE_AA)
             brackets(vis, b, col, 1 if lost else 2)
-            tag(vis, f"HEDEF-{tr.id} {tr.prob:.2f}" + (" (kayip?)" if lost else ""), (b[0] - 4, b[1] - 10), col, fs)
-        live = self.kind == "camera"
+            note = (" (tahmin)" if tr.predicted else " (kayip?)") if lost else ""
+            tag(vis, f"HEDEF-{tr.id} {tr.prob:.2f}{note}", (b[0] - 4, b[1] - 10), col, fs)
+        live = self.source is not None and self.source.kind in ("camera", "stream")
         hud = ("CANLI " if live else f"VIDEO {fmt_t(t)} ") + datetime.datetime.now().strftime("%H:%M:%S")
         cond = self.det.gen.condition if self.det.gen.vis is not None else "normal"
         if cond != "normal":
@@ -634,9 +584,11 @@ class GCS:
         if self.args.hfov:
             az, el = self.angles(cx, cy, frame.shape)
             lines.append(f"az/el   {az:+.1f}° / {el:+.1f}°")
+        spd, hdg = tr.speed_heading(self.source.fps)
+        lines.append(f"hız     {spd:.0f} px/sn, yön {hdg:.0f}°" if spd > 10 else "hız     duruyor")
         lines.append(f"izlenme {tr.duration:.1f} sn")
         if tr.misses >= SHOW_LOST_AFTER:
-            lines.append(f"son {tr.misses} karede görülmedi")
+            lines.append(f"son {tr.misses} karede görülmedi" + (" (Kalman tahmini)" if tr.predicted else ""))
         self.target_txt.configure(text="\n".join(lines))
 
     def update_table(self, shape):
@@ -647,13 +599,16 @@ class GCS:
                 continue
             if tr.id is None:
                 name, state, tg = "-", "doğrulanıyor", "dogrula"
+            elif tr.misses <= ACTIVE_WITHIN and tr.predicted:
+                name, state, tg = f"HEDEF-{tr.id}", "TAHMİN", "tahmin"
             elif tr.misses <= ACTIVE_WITHIN:
                 name, state, tg = f"HEDEF-{tr.id}", "ONAYLI", "onay"
             else:
                 name, state, tg = f"HEDEF-{tr.id}", "kayıp", "kayip"
+            spd, hdg = tr.speed_heading(self.source.fps)
             self.table.insert("", "end", values=(name, state, self.where(tr, shape),
-                                                 f"{tr.box[2]:.0f}x{tr.box[3]:.0f}", f"{tr.prob:.2f}",
-                                                 f"{tr.duration:.1f}s"), tags=(tg,))
+                                                 f"{spd:.0f} px/s {hdg:.0f}°" if spd > 10 else "duruyor",
+                                                 f"{tr.prob:.2f}", f"{tr.duration:.1f}s"), tags=(tg,))
 
     def update_system(self, frame):
         tm = self.det.timings
@@ -681,7 +636,7 @@ class GCS:
         elif self.paused:
             st, bg = "DURAKLATILDI", C["amber"]
         else:
-            st, bg = ("CANLI" if self.kind == "camera" else "İZLENİYOR"), C["green"]
+            st, bg = ("CANLI" if self.source is not None and self.source.kind in ("camera", "stream") else "İZLENİYOR"), C["green"]
         self.state_lbl.configure(text=st, bg=bg)
         if self.kind is None:
             return
@@ -719,6 +674,7 @@ def main():
     ap.add_argument("--motion-min", type=float, default=0.75, help="<0 = hareket koşulu kapalı")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--width", type=int, help="video alanı genişliği (px); verilmezse ekrana göre seçilir")
+    ap.add_argument("--no-kalman", action="store_true", help="iz takibinde Kalman filtresini kapat")
     ap.add_argument("--hfov", type=float, help="kameranın yatay görüş açısı (derece); verilirse az/el gösterilir")
     args = ap.parse_args()
 

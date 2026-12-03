@@ -1,7 +1,7 @@
 """Demo: bir video üzerinde uçtan uca tespit, açıklamalı çıktı (H5).
 
 Kaynaklar (biri seçilir; hiçbiri verilmezse dosya seçme penceresi açılır):
-  --input  video dosyası, görüntü klasörü ya da tek görüntü
+  --input  video dosyası, görüntü klasörü, tek görüntü ya da ağ akışı (rtsp://, http://: IP / güvenlik kamerası)
   --camera kamera numarası (ör. 0)
   --dut    DUT takip videosu adı (ör. video13); yer gerçeği yeşil çizilir
   --fbd    FBD-SV-2024 test videosu adı; kuş etiketleri mavi çizilir
@@ -25,11 +25,15 @@ Video, kaynağın kendi hızından hızlı oynatılmaz.
   python scripts/demo.py --input video.mp4 --show --panels
   python scripts/demo.py --dut video13 --out outputs/demo/video13.mp4
   python scripts/demo.py --camera 0 --show
+  python scripts/demo.py --input "rtsp://kullanici:sifre@192.168.1.10:554/stream1" --show   # IP / güvenlik kamerası
 """
 import argparse
+import os
 import sys
+import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -62,6 +66,51 @@ def pick_file(initial_dir=None):
     return path or None
 
 
+LIVE_SCHEMES = {"rtsp", "rtsps", "rtmp", "udp", "rtp", "srt"}
+
+
+def is_stream(value):
+    return isinstance(value, str) and "://" in value
+
+
+def safe_url(url):
+    """Adresi kullanıcı adı / şifre olmadan göster (ör. rtsp://kullanici:sifre@ip/... -> rtsp://ip/...)."""
+    u = urlsplit(url)
+    host = u.hostname or ""
+    return f"{u.scheme}://{host}{':' + str(u.port) if u.port else ''}{u.path}"
+
+
+class LatestFrame:
+    """Canlı kaynakta (kamera, ağ akışı) ayrı iş parçacığıyla okur, yalnız en son kareyi tutar.
+
+    Tespit kameranın kare hızından yavaşsa OpenCV'nin tamponu dolar ve görüntü giderek geride kalır;
+    burada eski kareler atlanır, gecikme birikmez.
+    """
+
+    def __init__(self, cap):
+        self.cap, self.frame, self.ok, self.new = cap, None, True, threading.Event()
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while self.ok:
+            ok, frame = self.cap.read()
+            with self.lock:
+                self.ok, self.frame = ok, frame
+            self.new.set()
+
+    def read(self, timeout=5.0):
+        if not self.new.wait(timeout):
+            return False, None
+        with self.lock:
+            self.new.clear()
+            return self.ok, self.frame
+
+    def stop(self):
+        self.ok = False
+
+
 class Source:
     """Kareleri (kare, drone kutuları, kuş kutuları) olarak verir; fps = kaynağın oynatma hızı."""
 
@@ -69,8 +118,20 @@ class Source:
         self.kind, self.value, self.max_frames = kind, value, args.max_frames
         self.fps = args.fps
         self.cap = None
+        self.live = None
+        if kind == "input" and is_stream(value):
+            kind = self.kind = "stream"
         if kind == "camera":
             self.cap = cv2.VideoCapture(value)
+        elif kind == "stream":
+            # RTSP'de TCP: kayıp paket yüzünden bozuk kare olmasın (OpenCV FFmpeg arka ucu)
+            os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+            self.cap = cv2.VideoCapture(value, cv2.CAP_FFMPEG)
+            if not self.cap.isOpened():
+                sys.exit(f"akış açılamadı: {safe_url(value)}")
+            fps = self.cap.get(cv2.CAP_PROP_FPS)
+            if 1 <= fps <= 120:
+                self.fps = fps
         elif kind == "input":
             p = Path(value)
             if not p.exists():
@@ -82,7 +143,14 @@ class Source:
                 fps = self.cap.get(cv2.CAP_PROP_FPS)
                 if 1 <= fps <= 120:
                     self.fps = fps
-        self.name = Path(str(value)).name if kind == "input" else f"{kind} {value}"
+        if kind == "stream":
+            self.name = safe_url(value)
+        else:
+            self.name = Path(str(value)).name if kind == "input" else f"{kind} {value}"
+        # canlı kaynakta eski kareleri atla (gecikme birikmesin); HTTP ile açılan video dosyası sırayla okunur
+        live = kind == "camera" or (kind == "stream" and urlsplit(value).scheme.lower() in LIVE_SCHEMES)
+        if live and self.cap is not None and self.cap.isOpened():
+            self.live = LatestFrame(self.cap)
 
     def __iter__(self):
         for i, item in enumerate(self._frames()):
@@ -112,12 +180,15 @@ class Source:
         if self.kind == "input":
             self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
         while True:
-            ok, frame = self.cap.read()
+            ok, frame = self.live.read() if self.live else self.cap.read()
             if not ok:
                 break
             yield frame, [], []
 
     def close(self):
+        if self.live is not None:
+            self.live.stop()
+            self.live.thread.join(timeout=2)
         if self.cap is not None:
             self.cap.release()
 

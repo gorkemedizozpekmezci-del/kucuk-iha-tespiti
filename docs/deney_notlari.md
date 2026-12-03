@@ -510,6 +510,45 @@ olasılığı < 0,5 verdiyse **"CNN reddetti"** (sınıflandırıcının hatası
 - Açısal sapma (`--hfov`): f = (W/2) / tan(hfov/2), az = atan((x − W/2) / f), el = atan((H/2 − y) / f). Mercek bozulması
   ve kamera yönelimi hesaba katılmaz.
 
+### Aşama aşama görselleştirme
+
+`scripts/make_pipeline_figure.py` → `docs/figures/asamalar.png`: DUT video19 kare 60'ta 12 aşama (giriş, gri ton,
+kontrast germe, Gauss, Sobel, kenar yoğunluğu + log, gökyüzü maskesi, black-hat / top-hat, kare farkı, sigma eşikleme,
+açma / kapama + bağlı bileşenler, adaylar + CNN), her birinde ilgili ders ve drone çevresinin büyütülmüş görüntüsü.
+
+### IP / güvenlik kamerası (RTSP)
+
+- `--input rtsp://...` ya da arayüzde "IP kamera": OpenCV FFmpeg arka ucu, RTSP için TCP taşıma.
+- Canlı kaynakta (kamera, rtsp / rtmp / udp / srt) okuma ayrı iş parçacığında, yalnız en son kare işlenir (`LatestFrame`):
+  tespit kamera hızından yavaşsa tampon dolup gecikme birikmesin. HTTP ile açılan video dosyası sırayla okunur
+  (ilk denemede HTTP de canlı sayılınca yerel dosya gerçek zamandan hızlı okunduğu için 90 karenin 24'ü işlenmişti).
+- Adresteki kullanıcı adı / şifre ekranda ve günlükte gizlenir (`rtsp://admin:12345@192.168.1.64:554/...` →
+  `rtsp://192.168.1.64:554/...`).
+- Doğrulama: yerel HTTP üzerinden MPEG-TS akışı (Python http.server MP4'te aralık isteğini desteklemediği için TS).
+  Gerçek bir IP kamerayla denenmedi.
+
+### Kalman filtresiyle iz takibi
+
+`src/drone/tracking.py`: sabit hız modeli, durum [cx, cy, vx, vy], ölçüm tespit merkezi; eşleştirme kapısı tahmin edilen
+konuma kurulur ve konum belirsizliğiyle (3σ) genişler; görülmeyen karelerde iz tahmin edilen konumda sürer. Arayüzde
+hız (piksel / sn), yön (0° = yukarı, saat yönünde) ve 1 sn'lik tahmini rota gösterilir.
+
+`scripts/eval_tracking.py`: 6 DUT takip videosu (her biri 400 kare), aynı tespitler iki takipçiye verilir.
+
+| Koşul | Takipçi | İzlenen kare oranı | İz kopması | Drone başına numara | Yanlış iz | Yanlış iz / kare |
+|---|---|---|---|---|---|---|
+| temiz (cnn3mb) | Kalman'sız | 0,718 | 13 | 1,67 | 25 | 0,280 |
+| | Kalman | 0,716 | **7** | 1,83 | 25 | 0,275 |
+| kar 2 (tüm hava) | Kalman'sız | 0,570 | 3 | 1,33 | 14 | 0,241 |
+| | Kalman | 0,570 | 3 | 1,33 | **11** | 0,228 |
+| gece 2 (tüm hava) | Kalman'sız | 0,600 | 0 | 0,83 | 5 | 0,089 |
+| | Kalman | 0,601 | 0 | 0,83 | 5 | 0,088 |
+
+- Kazanç küçük ama tutarlı: temiz havada iz kopması %46 azaldı (13 → 7), karda yanlış iz 14 → 11. İzlenen kare
+  oranı değişmedi: iki takipçi de görülmeyen karelerde izi 5 kare aktif tutuyor ve gevşek eşleşme kuralında son konum
+  da çoğunlukla yetiyor. Temiz havada drone başına numara 1,67 → 1,83 (bir videoda iz bir kez daha yeniden başladı).
+- Asıl katkı arayüzde: hız / yön ve tahmini rota. Kalman kapatılabilir: `python scripts/gcs.py --no-kalman`.
+
 ### Depo
 
 - Varsayılan model depoda: `models/cnn3mb/` (`best.pt` 0,6 MB, `model.onnx`); veri seti indirmeden demo çalışır.
