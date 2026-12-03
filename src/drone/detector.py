@@ -197,8 +197,13 @@ class Detector:
         probs = self.clf(blob)
         t3 = time.perf_counter()
         self.timings = {"aday": t1 - t0, "kırpma": t2 - t1, "cnn": t3 - t2, "toplam": t3 - t0, "n_aday": len(cands)}
+        # koşula bağlı eşik: ör. gece algılanınca CNN'in daha emin olması istenir (enhance.night_threshold)
+        thr = self.threshold
+        if self.gen.vis is not None and self.gen.condition == "gece":
+            thr = max(thr, self.cfg.get("enhance", {}).get("night_threshold", thr))
+        self.timings["esik"] = thr
         dets = [Detection(b, float(p[self.drone_idx]), cd.source)
-                for b, p, cd in zip(boxes, probs, cands) if p[self.drone_idx] >= self.threshold]
+                for b, p, cd in zip(boxes, probs, cands) if p[self.drone_idx] >= thr]
         if self.merge_pad is not None:
             dets = merge_detections(dets, self.merge_pad)
         gray = self.gen.debug.get("gray")

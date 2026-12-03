@@ -16,6 +16,7 @@ import numpy as np
 
 from .boxes import nms
 from .preprocess import preprocess
+from .visibility import Visibility
 
 
 @dataclass
@@ -190,9 +191,15 @@ class CandidateGenerator:
         self.cfg = cfg
         self.prev_gray = None
         self.debug = {}
+        ecfg = cfg.get("enhance", {})
+        self.vis = Visibility(ecfg) if ecfg.get("enabled") else None
+        self.condition = "normal"
 
     def reset(self):
         self.prev_gray = None
+        self.condition = "normal"
+        if self.vis is not None:
+            self.vis.reset()
 
     def _from_response(self, resp, tcfg, source, sky, factor=1, tag=None):
         """Yanıt -> eşik -> morfoloji -> bileşenler. `factor`: piramit seviyesinin ölçeği."""
@@ -224,6 +231,11 @@ class CandidateGenerator:
     def __call__(self, frame):
         """Aday listesi ve ölçek döndürür (kutular işlenmiş görüntü koordinatlarındadır)."""
         gray, scale = preprocess(frame, self.cfg["preprocess"])
+        polarity = self.cfg["tophat"]["polarity"]
+        if self.vis is not None:  # kötü hava / düşük ışık uyarlaması
+            gray, self.condition = self.vis(gray, frame)
+            if self.condition == "yagis":
+                polarity = "dark"  # kar taneleri / yağmur parlak; gökyüzündeki drone koyu
         self.debug = {"gray": gray}
         cands = []
         scfg = self.cfg.get("sky", {"enabled": False})
@@ -242,7 +254,7 @@ class CandidateGenerator:
                     g = cv2.pyrDown(g)
                     if s is not None:
                         s = cv2.resize(s, (g.shape[1], g.shape[0]), interpolation=cv2.INTER_NEAREST)
-                resp = tophat_response(g, tcfg["se_size"], tcfg["polarity"])
+                resp = tophat_response(g, tcfg["se_size"], polarity)
                 cands += self._from_response(resp, tcfg, "tophat", s, factor=2 ** level, tag=f"tophat{level}")
 
         mcfg = self.cfg["motion"]

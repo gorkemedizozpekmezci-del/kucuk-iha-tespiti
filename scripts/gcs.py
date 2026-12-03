@@ -40,6 +40,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from demo import IMG_EXT, VID_EXT, Source, side_panels  # noqa: E402
 from drone.detector import Detector  # noqa: E402
 from drone.temporal import TemporalFilter  # noqa: E402
+from drone.visibility import LABELS, Visibility  # noqa: E402
+from drone.weather import WeatherSim  # noqa: E402
 
 OUT = ROOT / "outputs" / "gcs"
 C = {"bg": "#0e1318", "panel": "#151c23", "line": "#25303a", "text": "#d8dee5", "muted": "#7f8c98",
@@ -47,6 +49,13 @@ C = {"bg": "#0e1318", "panel": "#151c23", "line": "#25303a", "text": "#d8dee5", 
 # OpenCV (BGR) karşılıkları
 BGR = {"red": (77, 72, 229), "amber": (23, 163, 232), "cand": (140, 140, 140), "bird": (230, 170, 60),
        "reticle": (170, 170, 170), "red_dim": (39, 36, 122)}
+VIS_MODES = {"Otomatik": "auto", "Kapalı": None, "Gece": "gece", "Sis": "sis", "Yağış": "yagis"}
+SIM_CHOICES = {"Yok": None, "Sis (orta)": ("sis", 2), "Sis (yoğun)": ("sis", 3),
+               "Gece (orta)": ("gece", 2), "Gece (yoğun)": ("gece", 3),
+               "Yağmur (orta)": ("yagmur", 2), "Yağmur (yoğun)": ("yagmur", 3),
+               "Kar (orta)": ("kar", 2), "Kar (yoğun)": ("kar", 3)}
+VIS_FIX = {"gece": "yalnız bilgi", "sis": "yalnız bilgi", "yagis": "zamansal minimum"}  # bkz. configs/default.yaml enhance
+VIS_ASCII = {"gece": "GECE", "sis": "SIS", "yagis": "YAGMUR/KAR"}
 LOST_AFTER = 12   # bu kadar kare görülmeyen iz silinir
 ACTIVE_WITHIN = 5  # son bu kadar karede görülen onaylı iz "aktif" sayılır
 SHOW_LOST_AFTER = 3  # tek tük kaçırılan kareler etiketi oynatmasın
@@ -160,6 +169,9 @@ class GCS:
         self.motion_value = args.motion_min if args.motion_min >= 0 else 0.75
         self.det = Detector(cfg, args.run, "opencv", "cpu", args.threads, args.threshold, 0.5,
                             self.motion_value if args.motion_min >= 0 else None)
+        self.enh_cfg = dict(cfg.get("enhance", {}))
+        self.last_cond = "normal"
+        self.sim = None  # yapay hava (sunum / test için)
         classes = self.det.clf.classes
         self.bird_idx = classes.index("bird") if "bird" in classes else None
         self.tf, self.tracker = TemporalFilter(5, 3), Tracker()
@@ -171,7 +183,7 @@ class GCS:
         self.build_ui()
         self.box = self.video_box()
         self.show_placeholder("Kaynak secin:  Video ac (O)  ya da  Kamera")
-        self.log("Sistem hazır. Model: cnn3mb (0,59 MB), CPU, "
+        self.log(f"Sistem hazır. Model: {Path(args.run).name} (0,59 MB), CPU, "
                  f"{args.threads} iş parçacığı, eşik {args.threshold:.2f}", "accent")
         self.center_window()
         self.tick()
@@ -241,6 +253,17 @@ class GCS:
                   command=self.on_threshold).pack(side="left", padx=8)
         self.thr_lbl = tk.Label(thr, text=f"{self.args.threshold:.2f}", bg=C["bg"], fg=C["text"], width=5)
         self.thr_lbl.pack(side="left")
+        tk.Label(thr, text="Görüş modu", bg=C["bg"], fg=C["muted"]).pack(side="left", padx=(18, 6))
+        start = "Otomatik" if self.enh_cfg.get("enabled") else "Kapalı"
+        self.v_vis = tk.StringVar(value=start)
+        cb = ttk.Combobox(thr, textvariable=self.v_vis, values=list(VIS_MODES), width=10, state="readonly")
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: (self.on_vis_mode(), self.root.focus_set()))
+        tk.Label(thr, text="Yapay hava (test)", bg=C["bg"], fg=C["muted"]).pack(side="left", padx=(18, 6))
+        self.v_sim = tk.StringVar(value="Yok")
+        cb2 = ttk.Combobox(thr, textvariable=self.v_sim, values=list(SIM_CHOICES), width=14, state="readonly")
+        cb2.pack(side="left")
+        cb2.bind("<<ComboboxSelected>>", lambda e: (self.on_sim(), self.root.focus_set()))
         tk.Label(thr, text="gri: aday   sarı: doğrulanıyor   kırmızı: onaylı hedef", bg=C["bg"],
                  fg=C["muted"]).pack(side="right")
 
@@ -284,8 +307,8 @@ class GCS:
         grid = tk.Frame(s, bg=C["panel"])
         grid.pack(fill="x", padx=10, pady=(0, 8))
         self.sys = {}
-        for i, k in enumerate(("Kaynak", "Çözünürlük", "Hız", "Aday / kare", "Aday aşaması", "Kırpma + CNN",
-                               "Kayıt")):
+        for i, k in enumerate(("Kaynak", "Çözünürlük", "Hız", "Görüş", "Aday / kare", "Aday aşaması",
+                               "Kırpma + CNN", "Kayıt")):
             tk.Label(grid, text=k, bg=C["panel"], fg=C["muted"], anchor="w").grid(row=i, column=0, sticky="w")
             v = tk.Label(grid, text="-", bg=C["panel"], fg=C["text"], anchor="w", font=("Consolas", 10))
             v.grid(row=i, column=1, sticky="w", padx=(12, 0))
@@ -351,6 +374,25 @@ class GCS:
         self.det.motion_min = self.motion_value if self.v_motion.get() else None
         self.log(f"Hareket koşulu {'açık' if self.v_motion.get() else 'kapalı'}", "muted")
 
+    def on_sim(self):
+        choice = SIM_CHOICES[self.v_sim.get()]
+        self.sim = WeatherSim(*choice, seed=0) if choice else None
+        self.log(f"Yapay hava: {self.v_sim.get()}" + (" (görüntüye benzetim ekleniyor, gerçek hava değil)"
+                                                      if choice else ""), "accent")
+
+    def on_vis_mode(self):
+        """Görüş modu: Otomatik (her karede tahmin), Kapalı ya da operatörün seçtiği koşul."""
+        mode = VIS_MODES[self.v_vis.get()]
+        gen = self.det.gen
+        if mode is None:
+            gen.vis, gen.condition = None, "normal"
+        elif gen.vis is None:
+            gen.vis = Visibility({**self.enh_cfg, "mode": mode})
+        else:
+            gen.vis.cfg = {**gen.vis.cfg, "mode": mode}
+            gen.vis.hist = []
+        self.log(f"Görüş modu: {self.v_vis.get()}", "accent")
+
     def on_record(self):
         if self.v_record.get():
             self.log("Kayıt başladı", "accent")
@@ -404,6 +446,9 @@ class GCS:
         self.tf.reset()
         self.tracker.reset()
         self.frame_idx, self.paused = 0, False
+        self.last_cond = "normal"
+        if self.sim is not None:
+            self.sim.reset()
         self.times.clear()
         self.pause_btn.configure(text="Duraklat (Boşluk)")
         self.sys["Kaynak"].configure(text=src.name[:34])
@@ -447,6 +492,8 @@ class GCS:
         self.schedule(max(1, int(1000 * (1 / self.source.fps - (time.perf_counter() - t_start)))))
 
     def process(self, frame):
+        if self.sim is not None:
+            frame = self.sim(frame)
         prev = self.det.gen.prev_gray
         t0 = time.perf_counter()
         dets, probs, boxes = self.det(frame)
@@ -511,6 +558,9 @@ class GCS:
             tag(vis, f"HEDEF-{tr.id} {tr.prob:.2f}" + (" (kayip?)" if lost else ""), (b[0] - 4, b[1] - 10), col, fs)
         live = self.kind == "camera"
         hud = ("CANLI " if live else f"VIDEO {fmt_t(t)} ") + datetime.datetime.now().strftime("%H:%M:%S")
+        cond = self.det.gen.condition if self.det.gen.vis is not None else "normal"
+        if cond != "normal":
+            hud += "  GORUS: " + VIS_ASCII[cond]
         tag(vis, hud, (8, H - 10), (220, 220, 220), fs)
         if self.writer is not None or self.v_record.get():
             (tw, _), _ = cv2.getTextSize("KAYIT", cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
@@ -614,6 +664,16 @@ class GCS:
         self.sys["Aday aşaması"].configure(text=f"{1000 * tm.get('aday', 0):.1f} ms")
         self.sys["Kırpma + CNN"].configure(text=f"{1000 * (tm.get('kırpma', 0) + tm.get('cnn', 0)):.1f} ms")
         self.sys["Kayıt"].configure(text=self.writer[2] if self.writer else "kapalı")
+        gen = self.det.gen
+        cond = gen.condition if gen.vis is not None else "normal"
+        auto = gen.vis is not None and gen.vis.cfg.get("mode") == "auto"
+        txt = LABELS[cond] + (" (oto)" if auto else "") + (f" | {VIS_FIX[cond]}" if cond != "normal" else "")
+        self.sys["Görüş"].configure(text=txt if gen.vis is not None else "iyileştirme kapalı",
+                                    fg=C["amber"] if cond != "normal" else C["text"])
+        if cond != self.last_cond:
+            self.log(f"Görüş koşulu: {LABELS[cond]}" + (f" -> {VIS_FIX[cond]}" if cond != "normal" else ""),
+                     "amber" if cond != "normal" else "muted", self.frame_idx / self.source.fps)
+            self.last_cond = cond
 
     def update_status(self):
         if self.it is None:
@@ -653,8 +713,8 @@ def main():
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--input")
     src.add_argument("--camera", type=int)
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
-    ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_tumhava"), help="CNN (temiz hava: models/cnn3mb)")
+    ap.add_argument("--config", default=str(ROOT / "configs" / "tum_hava.yaml"), help="ayar (uyarlamasız: configs/default.yaml)")
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--motion-min", type=float, default=0.75, help="<0 = hareket koşulu kapalı")
     ap.add_argument("--threads", type=int, default=4)

@@ -90,7 +90,8 @@ def main():
 
     classes = cfg["classes"]
     t0 = time.time()
-    ds_tr = CropDataset("train", classes, train_transform(downscale=tcfg.get("downscale_aug", False)))
+    ds_tr = CropDataset("train", classes, train_transform(downscale=tcfg.get("downscale_aug", False)),
+                        weather_p=tcfg.get("weather_p", 0.0), seed=tcfg["seed"])
     ds_va = CropDataset("val", classes, eval_transform())
     print(f"veri yüklendi ({time.time() - t0:.0f} sn) | train {dict(zip(classes, ds_tr.class_counts()))} "
           f"| val {dict(zip(classes, ds_va.class_counts()))}")
@@ -108,6 +109,10 @@ def main():
 
     model = DroneNet(len(classes), tuple(cfg["model"]["widths"]), cfg["model"]["dropout"]).to(device)
     print(f"model: {count_params(model):,} parametre, {model_size_mb(model):.2f} MB, cihaz: {device}")
+    if tcfg.get("init_from"):  # ince ayar: önceden eğitilmiş modelden başla
+        ck = torch.load(ROOT / tcfg["init_from"] / "best.pt", map_location=device, weights_only=False)
+        model.load_state_dict(ck["model"])
+        print(f"başlangıç ağırlıkları: {tcfg['init_from']}")
 
     weight = None
     if tcfg.get("class_weights") == "balanced" and tcfg.get("sampler") != "source_balanced":

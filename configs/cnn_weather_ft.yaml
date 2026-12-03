@@ -1,0 +1,21 @@
+# İnce ayar: cnn3mb'den başlayıp kötü hava veri artırmasıyla (sis, gece, yağmur, kar) kısa eğitim.
+# Sıfırdan eğitim (cnn_weather.yaml) temiz havada drone F1'i 0,905'ten 0,875'e düşürdü; ince ayar temiz
+# havada öğrenileni korumayı amaçlar: düşük öğrenme oranı, daha az hava artırması.
+
+classes: [drone, bird, background]
+model:
+  widths: [16, 32, 64, 64]
+  dropout: 0.3
+train:
+  init_from: models/cnn3mb
+  epochs: 15
+  batch_size: 256
+  lr: 0.0003
+  weight_decay: 0.0001
+  class_weights: balanced
+  sampler: source_balanced
+  downscale_aug: true
+  weather_p: 0.3
+  early_stop_patience: 5
+  num_workers: 0
+  seed: 0

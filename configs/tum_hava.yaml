@@ -1,0 +1,65 @@
+# Tüm hava ayarı: default.yaml ile aynı, yalnız görüş uyarlaması (enhance) açık.
+# Yer kontrol istasyonu (scripts/gcs.py) ve demo (scripts/demo.py) bunu models/cnn3mb_tumhava ile kullanır.
+# Raporun H2-H4 sayıları default.yaml (uyarlama kapalı) ve models/cnn3mb ile üretilmiştir.
+
+# Aday bölge üretimi ayarları (bkz. src/drone/candidates.py)
+
+preprocess:
+  resize_width: 960         # 0 = yeniden boyutlandırma yok
+  stretch_low_pct: 1.0      # kontrast germe alt yüzdelik (Ders 5)
+  stretch_high_pct: 99.0    # kontrast germe üst yüzdelik
+  blur_ksize: 3             # Gauss filtresi çekirdek boyutu (Ders 8)
+
+tophat:                     # tek kareden aday üretimi (Ders 11)
+  enabled: true
+  se_size: 15               # yapısal eleman (elips) boyutu; bundan küçük lekeler öne çıkar
+  levels: 3                 # görüntü piramidi seviye sayısı (her seviye görüntüyü yarıya indirir)
+  polarity: both            # dark = black-hat, bright = top-hat, both = ikisinin maksimumu
+  threshold: sigma          # sigma | otsu | fixed  (Ders 10)
+  sigma_k: 5.0              # sigma modunda eşik = ortalama + k * std
+  fixed_value: 25
+
+sky:                        # gökyüzü maskesi: Sobel + ortalama filtre + Otsu + morfoloji
+  enabled: true
+  work_scale: 0.25          # hız için maske 1/4 çözünürlükte hesaplanır
+  density_ksize: 31         # kenar yoğunluğu penceresi (tam çözünürlük pikseli cinsinden)
+  open_ksize: 15
+  close_ksize: 41           # gökyüzündeki drone deliğini kapatacak kadar büyük
+  non_sky_weight: 0.2       # gökyüzü dışındaki adayların skor çarpanı
+  use_brightness: false     # gökyüzü = dokusuz VE parlak (parlaklıkta Otsu)
+
+motion:                     # ardışık kare farkından aday üretimi
+  enabled: true
+  compensate: false         # true: ORB + homografi ile kamera hareketini telafi et (ders dışı ek)
+  threshold: sigma
+  sigma_k: 5.0
+  fixed_value: 25
+
+morphology:                 # ikili maskeyi temizleme (Ders 11)
+  open_ksize: 3             # açma: tek piksellik gürültüyü siler
+  close_ksize: 5            # kapama: parçalanmış drone lekesini birleştirir
+
+filter:
+  min_area: 4               # piksel
+  max_area: 20000
+  max_aspect: 4.0           # uzun ince bileşenleri (tel, çizgi) ele
+  max_candidates: 20        # kare başına en fazla aday
+  nms_iou: 0.3
+
+crop:
+  pad_ratio: 0.5            # kutuyu her yönden %50 genişlet (bağlam)
+  min_size: 24              # kırpıntı en az 24x24 piksel
+  out_size: 64              # CNN girişi 64x64
+
+enhance:                    # kötü hava / düşük ışık uyarlaması (src/drone/visibility.py)
+  enabled: true             # tüm hava: görüş koşulu tahmini ve uyarlama açık
+  mode: auto                # auto = her karede koşulu tahmin et | normal | gece | sis | yagis (zorla)
+  night_brightness: 75      # ham gri medyan bundan düşükse gece (temiz DUT: %5'lik 91; yapay gece-1: %95'lik 61)
+  fog_contrast: 150         # p99 - p1 bundan küçük VE ...
+  fog_min_brightness: 90    # ... gri medyan bundan büyükse sis (temiz DUT kontrastı: %5'lik 164)
+  precip_blobs_per_mpx: 150 # yerini değiştiren küçük parlak leke, son 9 karenin medyanı (320 px, megapiksel başına)
+  night_threshold: 0.9      # gece algılanınca CNN eşiği (ayar videoları 09,11,14: yoğun gecede YA 0,81 -> 0,08)
+  night_fix: false          # gece: medyan + CLAHE. Ölçümde duyarlılığı düşürdü (gece-2: %36 -> %18), kapalı
+  fog_fix: false            # sis: CLAHE. Ölçümde duyarlılığı düşürdü (sis-3: %57 -> %53), kapalı
+  clahe_clip: 2.0
+  smooth: 5                 # koşul kararı son 5 karenin çoğunluğu

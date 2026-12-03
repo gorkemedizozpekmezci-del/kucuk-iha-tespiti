@@ -9,6 +9,8 @@ from torch.utils.data import Dataset
 from torchvision import tv_tensors
 from torchvision.transforms import v2
 
+from .weather import augment_crop
+
 ROOT = Path(__file__).resolve().parents[2]
 CROPS_DIR = ROOT / "data" / "crops"
 
@@ -71,7 +73,7 @@ def load_manifest(classes, root=CROPS_DIR):
 class CropDataset(Dataset):
     """Bir bölümün kırpıntılarını RGB uint8 dizisi olarak belleğe alır (64x64x3 ~ 12 KB/örnek)."""
 
-    def __init__(self, split, classes, transform=None, root=CROPS_DIR):
+    def __init__(self, split, classes, transform=None, root=CROPS_DIR, weather_p=0.0, seed=0):
         m = load_manifest(classes, root)
         self.meta = m[m["split"] == split].reset_index(drop=True)
         self.classes = list(classes)
@@ -80,12 +82,19 @@ class CropDataset(Dataset):
             cv2.cvtColor(cv2.imread(str(root / p)), cv2.COLOR_BGR2RGB) for p in self.meta["path"]
         ])
         self.transform = transform or eval_transform()
+        # kötü hava veri artırması (src/drone/weather.py: augment_crop); yalnız eğitimde
+        self.weather_p = weather_p
+        self.rng = np.random.default_rng(seed)
+        self.bg_idx = self.classes.index("background") if "background" in self.classes else -1
 
     def __len__(self):
         return len(self.labels)
 
     def __getitem__(self, i):
-        return self.transform(self.images[i]), self.labels[i]
+        img = self.images[i]
+        if self.weather_p and self.rng.random() < self.weather_p:
+            img = augment_crop(img, self.rng, center_flake=self.labels[i] == self.bg_idx)
+        return self.transform(img), self.labels[i]
 
     def class_counts(self):
         return np.bincount(self.labels, minlength=len(self.classes))

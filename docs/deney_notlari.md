@@ -516,9 +516,104 @@ olasılığı < 0,5 verdiyse **"CNN reddetti"** (sınıflandırıcının hatası
   YOLO11n ağırlıkları eklenmedi (Ultralytics AGPL-3.0); eğitim komutu README'de.
 - Grafikler `scripts/make_figures.py` ile `outputs/figures/`, README'de kullanılanların kopyası `docs/figures/`.
 
+## Kötü hava ve gece (hocanın sorusu üzerine)
+
+Soru: sistem yağmurda, karda, siste ve gece çalışır mı? Kullanılan üç veri setinin hepsi gündüz, açık / bulutlu havada
+çekildi; yerden çekilmiş, açık lisanslı yağmurlu / karlı / sisli drone videosu bulunamadı (Pexels ve Pixabay'de 35 arama;
+listedeki "kötü hava drone" veri setlerinin çoğu drone'dan aşağıya çekilmiş araç görüntüleri, FDD ise yapay sisli).
+Bu yüzden ölçüm yapay hava ile yapıldı.
+
+### Yöntem
+
+- `src/drone/weather.py`: sis (atmosferik saçılma modeli, derinlik üstte büyük), gece (gama + kazanç, Gauss sensör
+  gürültüsü), yağmur (her karede yeni eğik çizgiler, kontrast kaybı), kar (kareler arasında düşen / savrulan kalıcı
+  tanecikler, yoğunda pus). 3 şiddet, tohumlu (aynı tohum = aynı sonuç). 1080p'de kare başına 8–80 ms.
+- `scripts/eval_weather.py`: DUT takip videoları video03, 05, 13, 16, 19, 20 (her biri ilk 200 kare, toplam 1100 drone),
+  hareket koşulu + zamansal 3/5. Ölçüt: aday yakalama, duyarlılık (sade / karmaşık ayrı), kare başına yanlış alarm.
+
+### Başlangıç (cnn3mb, uyarlama yok)
+
+| Koşul | Aday yakalama | Duyarlılık | Sade | Karmaşık | YA / kare |
+|---|---|---|---|---|---|
+| temiz | 0,787 | 0,655 | 0,869 | 0,359 | 0,103 |
+| sis 1 / 2 / 3 | 0,786 / 0,785 / 0,789 | 0,718 / 0,682 / 0,571 | 0,902 / 0,909 / 0,842 | 0,463 / 0,365 / 0,193 | 0,14 / 0,18 / 0,11 |
+| gece 1 / 2 / 3 | 0,721 / 0,667 / 0,691 | 0,655 / 0,355 / 0,000 | 0,909 / 0,502 / 0,000 | 0,302 / 0,152 / 0,000 | 0,05 / 0,07 / 0,00 |
+| yağmur 1 / 2 / 3 | 0,564 / 0,576 / 0,610 | 0,474 / 0,484 / 0,436 | 0,803 / 0,820 / 0,720 | 0,015 / 0,015 / 0,041 | 0,13 / 0,13 / 0,21 |
+| kar 1 / 2 / 3 | 0,515 / 0,491 / 0,492 | 0,439 / 0,415 / 0,413 | 0,753 / 0,713 / 0,705 | 0,002 / 0,002 / 0,007 | 0,14 / 0,20 / 0,15 |
+
+- Sis bozmuyor, hatta hafif siste duyarlılık artıyor: sigma eşiği görüntünün kendi istatistiğinden hesaplandığı için
+  bütün kontrast birlikte düşünce eşik de düşüyor; sis bina / ağaç kenarlarının da kontrastını azaltıp kotayı boşaltıyor.
+- Gece: aday yakalama %67–72'de kalıyor ama duyarlılık sıfıra iniyor. Darboğaz CNN: karanlık, gürültülü kırpıntıyı
+  hiç görmemiş.
+- Yağmur / kar: tanecikler 20 adaylık kotayı dolduruyor, aday yakalama %79'dan %49–61'e düşüyor; bina / ağaç önündeki
+  drone'lar tamamen kayboluyor.
+
+### Denenenler ve sonuçları
+
+| Deneme | Sonuç |
+|---|---|
+| Görüş uyarlaması, yağış: zamansal minimum min(I_t, I_{t-1}) + yalnız black-hat | hafif / orta kar ve yağmurda +11–19 puan (kar-2: 0,415 → 0,604; karmaşık 0,00 → 0,25) |
+| Görüş uyarlaması, gece: medyan 5 + CLAHE | **zararlı** (gece-2: 0,355 → 0,183; CLAHE gürültüyü büyütüyor) → kapalı |
+| Görüş uyarlaması, sis: CLAHE | **zararlı** (sis-3: 0,571 → 0,526) → kapalı |
+| CNN'i hava artırmasıyla **sıfırdan** eğitmek (`cnn_weather.yaml`, %50 artırma) | gece-2: 0,355 → 0,602 ama temiz test drone F1 0,905 → 0,875 (H3 altı; eşik ayarı da kurtarmadı: 0,87–0,88) → kullanılmadı |
+| CNN'i cnn3mb'den **ince ayar** (`cnn_weather_ft.yaml`, %30 artırma, lr 3e-4, 14 epoch) | temiz test drone F1 0,9047 (önceki 0,9046), kuş F1 0,754 → 0,777; gece-2: 0,622, gece-3: 0,347 ama gecede YA 0,28–0,46 |
+| Gece eşiği (gece algılanınca CNN eşiği), ayar videoları 09, 11, 14'te seçildi | 0,5 / 0,7 / 0,8 / 0,9 → yoğun gecede YA 0,81 / 0,45 / 0,23 / **0,08**, duyarlılık 0,61 → 0,57 → **0,9 seçildi** |
+
+Koşul tahmini (ham görüntü, 320 px): parlaklık medyanı < 75 → gece (yapay gecede %100 doğru); yer değiştiren küçük parlak
+leke sayısının 9 karelik medyanı > 150 / Mpx → yağış (~%55 doğru: gökyüzü ağırlıklı videolarda beyaz tanecik açık
+gökyüzünde seçilmiyor; hareketli kamerada temiz hava da yağış sanılabiliyor, ör. video01); kontrast (p99 − p1) < 150
+ve parlaklık > 90 → sis. Gürültü tahmini (Immerkær) kar tanelerinden de yükseldiği için karar ölçütü olarak bırakıldı.
+
+### Nihai: models/cnn3mb_tumhava + configs/tum_hava.yaml (uyarlama açık, gece eşiği 0,9)
+
+| Koşul | Duyarlılık: başlangıç → nihai | YOLO11n | YA / kare: başlangıç → nihai | YOLO11n |
+|---|---|---|---|---|
+| temiz | 0,655 → 0,641 | 0,884 | 0,103 → 0,169 | 0,026 |
+| sis 1 / 2 / 3 | 0,718 / 0,682 / 0,571 → 0,675 / 0,698 / 0,731 | 0,867 / 0,829 / 0,696 | → 0,18 / 0,16 / 0,15 | 0,08 / 0,08 / 0,06 |
+| gece 1 / 2 / 3 | 0,655 / 0,355 / 0,000 → 0,674 / 0,599 / 0,177 | 0,756 / 0,155 / 0,000 | → 0,12 / 0,11 / 0,10 | 0,00 |
+| yağmur 1 / 2 / 3 | 0,474 / 0,484 / 0,436 → 0,590 / 0,576 / 0,422 | 0,860 / 0,837 / 0,810 | → 0,19 / 0,18 / 0,25 | 0,01 |
+| kar 1 / 2 / 3 | 0,439 / 0,415 / 0,413 → 0,577 / 0,582 / 0,433 | 0,730 / 0,539 / 0,315 | → 0,16 / 0,18 / 0,14 | 0,09 / 0,06 / 0,03 |
+
+- YOLO11n temiz havada, sisin çoğunda, yağmurda ve hafif karda önde; **orta / yoğun gecede ve orta / yoğun karda**
+  nihai sistem önde. YOLO11n de gecede çöküyor (0,155 / 0,000) ve yoğun karda düşüyor (0,315).
+- Temiz havadaki bedel (tüm hava CNN'i, uyarlama kapalı, `eval_e2e.py`): DUT test duyarlılığı 0,553 → 0,555, görüntü
+  başına YA 0,399 → 0,515; takip videoları (hareket + zamansal) duyarlılık 0,650 → 0,636, YA 0,096 → 0,119; FBD kuş
+  videolarında YA 34,7 → 29,3 / dk. Bu yüzden iki model birlikte tutuldu: raporun H2–H4 sayıları cnn3mb ile, demo ve
+  yer kontrol istasyonu tüm hava modeliyle.
+- Hız (640×480, CPU): temiz hava ayarı 50,2 / 31,7 FPS, tüm hava ayarı 46,0 / 30,1 FPS (4 / 1 iş parçacığı; uyarlama
+  kare başına ~1,7 ms). Önceki ölçüm 48,2 / 33,2 idi; ölçümden ölçüme ±2 FPS oynuyor. Gece videosunda (1080p) aday
+  aşaması gürültüden çok bileşen ürettiği için iki ayarda da ~18 FPS.
+
+### Gerçek videolar (Pexels, etiketsiz, `scripts/eval_real_videos.py`)
+
+Kaynaklar `data/raw/pexels/KAYNAKLAR.md` (Pexels lisansı: yeniden dağıtılamaz, depoya eklenmedi). Onaylı tespit bulunan
+karelerin oranı (drone her karede görünüyor):
+
+| Video | cnn3mb (uyarlama yok) | Tüm hava (eşik 0,5, gece eşiği yok) | Nihai (gece eşiği 0,9) |
+|---|---|---|---|
+| 3 bulutlu, küçük drone | %92–99 | %92–99 | %92–99 |
+| karla kaplı zemin (kar yağmıyor) | %96 | %94 | %94 |
+| dikey akşam | %99 (kare başına ~4 onaylı: küçük bulutlar da drone sanılıyor) | %99 (~2,2) | %99 (~2,2) |
+| gün batımı, yakın ve büyük drone | %51 | %19 | %19 |
+| **gece, LED ışıklı drone** | **%0** | **%20** (bazı yanlış alarmlarla) | **%0** |
+
+Gerçek gece videosunda drone 0,59–0,78 olasılıkla görülüyor; 0,9 gece eşiği bunu eliyor. Yapay gece (karartılmış gündüz)
+gerçek geceyi (siyah gökyüzünde ışıklı drone) temsil etmiyor. Gece için doğru çözüm termal kamera: termal görüntüde drone
+soğuk gökyüzünde sıcak bir leke olarak görünür ve top-hat tabanlı aday üretici buna doğrudan uygundur. Aday veri seti:
+Anti-UAV (eşleştirilmiş termal + görünür, https://github.com/ZhaoJ9014/Anti-UAV; proje MIT, veri setinin lisansı ayrıca
+belirtilmemiş). İndirilmedi.
+
+### Sunum için
+
+Yer kontrol istasyonunda "Yapay hava (test)" ile açık bir videoya canlı kar / yağmur / sis / gece eklenip görüş koşulunun
+algılanması ve sistemin tepkisi gösterilebilir (gerçek hava olmadığı belirtilmeli).
+
 ## Açık konular
 
 - Hareket koşulunda kamera hareketi telafisi (hareketli kamerada kalan alarmlar için).
 - Melez kullanım denenebilir: klasik aday üretici + YOLO yerine hafif CNN değil, YOLO'nun kaçırdığı hareketli küçük hedefler için
   aday üreticinin ek kanal olarak kullanılması.
 - Kuş duyarlılığını artırmak (kaynak dengeli doğrulama, daha fazla gökyüzü kuşu).
+- Gece: termal kamera ve termal veriyle (ör. Anti-UAV) eğitim; görünür ışıkta gerçek gece videosu için gece eşiğini
+  gerçek gece verisinde ayarlamak.
+- Kötü hava: gerçek yağmur / kar / sis videosunda doğrulama; yağış algılamasını gökyüzü bölgesinde iyileştirmek.

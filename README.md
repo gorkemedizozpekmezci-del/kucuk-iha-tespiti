@@ -22,7 +22,7 @@ Ayrıntılar, ablasyonlar ve tüm tablolar: [docs/deney_notlari.md](docs/deney_n
 | H1 veri | ≥ 3.000 kırpıntı, %70/15/15 | 64.473 kırpıntı (DUT, FBD-SV-2024, Mendeley); video / benzerlik grubu bazında bölüm |
 | H2 aday üretimi | test videolarındaki drone'ların ≥ %90'ı adayla yakalanır, ≤ 20 aday/kare | **Kısmen.** Gökyüzü önünde (sade arka plan) %92,3 (DUT val), takip videolarında %98–100; tüm drone'lar için %60,8 (DUT val). Bina / ağaç önündeki drone'lar hedefi düşürüyor. 19,1 aday/kare |
 | H3 hafif CNN | drone F1 ≥ 0,90, model < 10 MB | drone F1 0,905 (3 sınıf), 0,59 MB |
-| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); YOLO11n doğrulukta önde (aşağıda) |
+| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); tüm hava ayarıyla 46 / 30 FPS; YOLO11n temiz havada doğrulukta önde, orta / yoğun gecede ve karda bizim sistem önde (aşağıda) |
 | H5 çözümleme, demo | hata türleri, demo videosu, yeniden üretilebilir depo | [hata çözümlemesi](docs/figures/hata_cozumlemesi.md), `scripts/demo.py` / `demo.bat`, bu depo |
 
 **YOLO11n ile karşılaştırma** (aynı veri ve bölümlerle eğitildi, aynı eşleşme kuralıyla ölçüldü). Eşleşme kuralı:
@@ -47,6 +47,43 @@ görselleştirilip yorumlanabilmesi.
 ![Hedef boyutuna göre duyarlılık](docs/figures/recall_boyut.png)
 ![Yanlış alarmlar](docs/figures/yanlis_alarm.png)
 
+## Kötü hava ve gece
+
+Veri setlerinin hepsi gündüz ve açık / bulutlu havada çekildi. Kötü havada nasıl davrandığını ölçmek için DUT takip
+videolarına (6 video, 1100 kare) yapay sis, gece / düşük ışık, yağmur ve kar eklendi (`src/drone/weather.py`, 3 şiddet,
+tohumlu). İki iyileştirme yapıldı:
+
+1. **Görüş uyarlaması** (`src/drone/visibility.py`): her karede ham görüntüden parlaklık, kontrast ve kareler arasında
+   yer değiştiren küçük parlak leke sayısı ölçülüp koşul tahmin edilir. Yağmur / kar algılanınca **zamansal minimum**
+   (iki ardışık karenin piksel bazında en karanlığı) alınır: hareket eden parlak tanecik silinir, gökyüzündeki koyu
+   drone kalır; tek kare yolunda yalnız koyu lekeler aranır. Gece algılanınca CNN eşiği 0,9'a çıkar.
+2. **Tüm hava CNN'i** (`models/cnn3mb_tumhava`): `cnn3mb`'den başlayıp eğitim kırpıntılarının %30'una rastgele sis,
+   karanlık + sensör gürültüsü, yağmur çizgisi ya da kar tanesi eklenerek ince ayar (`configs/cnn_weather_ft.yaml`).
+   Temiz test setinde drone F1 korunuyor: 0,905 (önceki 0,905).
+
+![Yapay kötü havada duyarlılık ve yanlış alarm](docs/figures/kotu_hava.png)
+
+| Koşul (duyarlılık) | Başlangıç | Nihai | YOLO11n |
+|---|---|---|---|
+| Temiz | 0,655 | 0,641 | **0,884** |
+| Sis (yoğun) | 0,571 | **0,731** | 0,696 |
+| Gece (orta / yoğun) | 0,355 / 0,000 | **0,599 / 0,177** | 0,155 / 0,000 |
+| Yağmur (hafif / orta / yoğun) | 0,474 / 0,484 / 0,436 | 0,590 / 0,576 / 0,422 | **0,860 / 0,837 / 0,810** |
+| Kar (hafif / orta / yoğun) | 0,439 / 0,415 / 0,413 | 0,577 / **0,582 / 0,433** | **0,730** / 0,539 / 0,315 |
+
+Sonuç: temiz havada, sisin çoğunda ve yağmurda YOLO11n önde; **orta / yoğun gecede ve orta / yoğun karda** nihai sistem
+daha dayanıklı. Bedeli: kare başına yanlış alarm temiz havada 0,10'dan 0,17'ye çıkıyor (YOLO11n 0,03). Sınırlar:
+
+- Hava yapay; gerçek yağmur / kar / sis videosunda doğrulanmadı (yerden çekilmiş açık lisanslı video bulunamadı).
+- Gerçek bir gece videosunda (Pexels, LED ışıklı drone) tüm hava CNN'i drone'u 0,59–0,78 olasılıkla görüyor: eşik
+  0,5'te karelerin %20'sinde bulundu (önceki model: %0), ama nihai ayardaki gece eşiği (0,9) bunları da eliyor (%0).
+  Yapay gece (karartılmış gündüz görüntüsü) ile gerçek gece (siyah gökyüzünde ışıklı drone) farklı. Görünür ışık
+  kamerasıyla gece çözülmüş sayılmaz; termal kamera ve termal veriyle eğitim gerekir.
+- Yağmur / kar algılaması gökyüzü ağırlıklı videolarda zayıf (açık gökyüzünde beyaz tanecik seçilmiyor); arayüzde görüş
+  modu elle de seçilebilir. Gece için medyan + CLAHE ve sis için CLAHE denendi, duyarlılığı düşürdüğü için kapalı.
+
+Ayrıntılar: [docs/deney_notlari.md](docs/deney_notlari.md) "Kötü hava ve gece".
+
 ## Kurulum
 
 ```powershell
@@ -58,7 +95,9 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 
 ## Hızlı başlangıç (veri seti gerekmez)
 
-Eğitilmiş model depoda: `models/cnn3mb/` (`best.pt` ve `model.onnx`).
+Eğitilmiş modeller depoda: `models/cnn3mb/` (temiz hava, raporun H2–H4 sayıları) ve `models/cnn3mb_tumhava/`
+(kötü hava ince ayarı). Demo ve yer kontrol istasyonu varsayılan olarak tüm hava modelini ve `configs/tum_hava.yaml`
+ayarını (görüş uyarlaması açık) kullanır; temiz hava ayarı için `--run models/cnn3mb --config configs/default.yaml`.
 
 ```powershell
 python tests/test_synthetic.py                                      # yapay gökyüzü videosunda duman testi
@@ -70,7 +109,7 @@ python scripts/run_candidates.py --input resim.jpg --show --debug   # yalnız ad
 ```
 
 Demo çizimleri: gri aday, mavi CNN'in kuş dediği aday, sarı onaysız drone, kırmızı onaylı drone, yeşil yer gerçeği.
-`--panels` sağda gökyüzü maskesini, top-hat yanıtını ve kare farkını gösterir. Ayarlar `configs/default.yaml` dosyasında.
+`--panels` sağda gökyüzü maskesini, top-hat yanıtını ve kare farkını gösterir. Ayarlar `configs/` klasöründe.
 Canlı pencere tuşları: boşluk duraklat, `p` paneller, `o` başka dosya, `r` baştan, `f` tam ekran, `q` çık.
 
 Kendi videonuzda en iyi sonuç için: sabit kamera (tripod), drone gökyüzü önünde. Hareket koşulunun eşiği (0,75) DUT
@@ -87,7 +126,9 @@ python scripts/gcs.py --camera 0 --hfov 62  # web kamerası; yatay görüş aç�
 
 Aynı tespit hattının üstüne izleme ekranı: onaylanan tespitlere kalıcı numara (HEDEF-1, HEDEF-2, ...) ve iz kuyruğu,
 TEMİZ / DOĞRULANIYOR / UYARI durum paneli, en güvenilir hedefin büyütülmüş görüntüsü, iz tablosu, FPS ve aşama süreleri,
-zaman damgalı olay günlüğü. CNN eşiği ve hareket koşulu arayüzden değiştirilebilir; "Kayıt" işaretli videoyu, olay günlüğü
+zaman damgalı olay günlüğü, algılanan görüş koşulu. CNN eşiği, hareket koşulu ve görüş modu (Otomatik / Kapalı / Gece /
+Sis / Yağış) arayüzden değiştirilebilir. "Yapay hava (test)" seçimi açılan videoya canlı olarak sis, gece, yağmur ya da
+kar ekler (sunumda kötü havayı göstermek için; gerçek hava değildir). "Kayıt" işaretli videoyu, olay günlüğü
 her oturumu `outputs/gcs/` altına yazar. Tuşlar: boşluk duraklat, `o` video aç, `r` baştan, `p` ara çıktılar, `f` tam ekran,
 `q` çık.
 
@@ -103,6 +144,7 @@ Veri setleri depoya eklenmez; aşağıdaki klasörlere indirilir.
 | [DUT Anti-UAV](https://github.com/wangdongdut/DUT-Anti-UAV) | Apache-2.0 | `data/raw/dut/{detection,tracking}` | drone (tespit: 10.000 görüntü, takip: 20 video) |
 | [FBD-SV-2024](https://figshare.com/articles/dataset/FBD-SV-2024/27377595) (Sun vd.) | CC BY 4.0 | `data/raw/fbd_sv/FBD-SV-2024` | kuş videoları (drone yok) |
 | [Drone vs. Bird, Mendeley Data](https://data.mendeley.com/datasets/6ghdz52pd7/5) (Srivastav vd.) | CC BY 4.0 | `data/raw/mendeley/Dataset` | gökyüzünde kuş ve drone (yalnız valid/test) |
+| Pexels videoları (7 adet, bağlantılar `data/raw/pexels/KAYNAKLAR.md` ve deney notlarında) | [Pexels lisansı](https://www.pexels.com/license/) (yeniden dağıtılamaz) | `data/raw/pexels` | etiketsiz gerçek gece / akşam / bulutlu videolar, nitel test |
 
 ## Deneyleri yeniden üretme
 
@@ -139,13 +181,20 @@ python scripts/error_analysis.py
 python scripts/make_figures.py
 python scripts/demo.py --dut video19 --max-frames 400 --panels --out outputs/demo/dut_video19.mp4
 python scripts/make_demo_reel.py
+
+# Kötü hava ve gece
+python scripts/eval_weather.py --tag ours_baseline                                         # başlangıç
+python scripts/train_cnn.py --config configs/cnn_weather_ft.yaml --name cnn3mb_hava_ft      # tüm hava ince ayarı
+python scripts/eval_weather.py --run models/cnn3mb_tumhava --enhance auto --tag ours_nihai  # nihai
+python scripts/eval_weather.py --system yolo --tag yolo
+python scripts/eval_real_videos.py --run models/cnn3mb_tumhava --enhance auto --tag tumhava  # Pexels, nitel
 ```
 
 ## Klasör yapısı
 
 ```
 configs/      ayar dosyaları (aday üretimi, CNN)
-models/       varsayılan eğitilmiş CNN (cnn3mb)
+models/       eğitilmiş CNN'ler: cnn3mb (temiz hava), cnn3mb_tumhava (kötü hava ince ayarı)
 src/drone/    kütüphane kodu
   preprocess.py   gri ton, kontrast germe (histogram/CDF + LUT), Gauss
   candidates.py   gökyüzü maskesi, piramit top-hat / kare farkı, eşikleme, morfoloji, bağlı bileşenler
@@ -155,6 +204,8 @@ src/drone/    kütüphane kodu
   model.py        hafif CNN (DroneNet)
   detector.py     uçtan uca dedektör, ONNX/OpenCV DNN çıkarımı, birleştirme, hareket oranı koşulu
   temporal.py     zamansal doğrulama
+  weather.py      yapay sis / gece / yağmur / kar (test ve veri artırma)
+  visibility.py   görüş koşulu tahmini ve uyarlama (zamansal minimum, gece eşiği)
   datasets.py     DUT, FBD-SV-2024 okuyucuları
   evaluate.py     boyuta ve arka plana göre yakalama oranı
 scripts/      çalıştırılabilir betikler (veri hazırlama, eğitim, değerlendirme, demo)
@@ -176,6 +227,7 @@ data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
 | Otsu ve sigma eşikleme | 10 |
 | Top-hat, black-hat, açma, kapama, bağlı bileşenler | 11 |
 | Görüntü piramidi | 12 |
+| Zamansal minimum (kar / yağmur), gürültü tahmini (Immerkær filtresi), atmosferik saçılma modeli (yapay sis) | 7–8, 11 |
 | Hafif CNN, dropout, veri artırma, erken durdurma | Derin Öğrenmeye Giriş |
 
 Kamera hareketi telafisi (ORB + RANSAC homografi, `configs/default.yaml` içinde `motion.compensate`) ders kapsamı dışında,

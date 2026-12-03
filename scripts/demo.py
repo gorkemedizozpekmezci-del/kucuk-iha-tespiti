@@ -44,6 +44,7 @@ from drone.temporal import TemporalFilter  # noqa: E402
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 VID_EXT = {".mp4", ".avi", ".mov", ".mkv", ".wmv", ".m4v", ".webm", ".mpg", ".mpeg"}
 WINDOW = "drone demo"
+GORUS = {"normal": "normal", "gece": "GECE", "sis": "SIS", "yagis": "YAGMUR/KAR"}
 
 
 def pick_file(initial_dir=None):
@@ -221,7 +222,7 @@ def run(args, det, src, show, writer_box):
         lines = [f"{src.name[:40]}  {frame.shape[1]}x{frame.shape[0]} | aday {1000 * tm['aday']:.1f} ms | "
                  f"kirpma {1000 * tm['kırpma']:.1f} ms | cnn {1000 * tm['cnn']:.1f} ms",
                  f"toplam {mean_ms:.1f} ms -> {1000 / mean_ms:.0f} FPS (CPU, {args.threads} is parcacigi) | "
-                 f"{tm['n_aday']} aday | onayli drone: {len(confirmed)} | kare {n_frames}"]
+                 f"{tm['n_aday']} aday | onayli drone: {len(confirmed)} | kare {n_frames} | gorus: {GORUS[det.gen.condition]}"]
         if show:
             lines.append(keys)
         vis = add_strip(vis, lines)
@@ -308,8 +309,8 @@ def main():
     src.add_argument("--camera", type=int)
     src.add_argument("--dut")
     src.add_argument("--fbd")
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
-    ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_tumhava"), help="CNN (temiz hava: models/cnn3mb)")
+    ap.add_argument("--config", default=str(ROOT / "configs" / "tum_hava.yaml"), help="ayar (uyarlamasız: configs/default.yaml)")
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--motion-min", type=float, default=0.75, help="<0 = hareket koşulu kapalı")
     ap.add_argument("--temporal", default="3/5", help="k/n; boş = kapalı")

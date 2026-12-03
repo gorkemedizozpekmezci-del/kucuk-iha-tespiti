@@ -4,6 +4,7 @@
   recall_boyut.png     DUT test: hedef boyutuna göre drone duyarlılığı, bizim / YOLO11n
   yanlis_alarm.png     video kümelerinde yanlış alarm (küçük çoklu grafik: takip, FBD)
   hiz.png              CPU hızı (640x480), 4 ve 1 iş parçacığı, 15 FPS hedefi
+  kotu_hava.png        yapay kötü havada duyarlılık ve yanlış alarm (outputs/weather/*.json), şiddete göre
 
 Hız değerleri bench_pipeline.py / bench_yolo.py çıktılarından (deney notlarındaki tablo) elle girilmiştir.
 """
@@ -117,6 +118,42 @@ def speed():
     plt.close(fig)
 
 
+WEATHER = [("ours_baseline", "Başlangıç (cnn3mb)", MUTED, "--"), ("ours_nihai", "Nihai (ince ayarlı CNN + görüş uyarlaması)", OURS, "-"),
+           ("yolo", "YOLO11n", YOLO, "-")]
+
+
+def weather():
+    """2 x 4 küçük çoklu grafik: üst satır duyarlılık, alt satır kare başına yanlış alarm; sütunlar hava türü."""
+    wdir = ROOT / "outputs" / "weather"
+    runs = [(json.loads((wdir / f"{t}.json").read_text(encoding="utf-8"))["sonuc"], n, c, ls)
+            for t, n, c, ls in WEATHER if (wdir / f"{t}.json").exists()]
+    if not runs:
+        return
+    kinds = [("sis", "Sis"), ("gece", "Gece / düşük ışık"), ("yagmur", "Yağmur"), ("kar", "Kar")]
+    fig, axes = plt.subplots(2, 4, figsize=(10, 5), dpi=200, sharex=True)
+    for j, (k, title) in enumerate(kinds):
+        for res, name, col, ls in runs:
+            clean = next(r for r in res if r["kosul"] == "temiz")
+            rows = [clean] + sorted((r for r in res if r["kosul"] == k), key=lambda r: r["siddet"])
+            x = [r["siddet"] for r in rows]
+            for i, key in enumerate(("duyarlilik", "yanlis_alarm_kare")):
+                axes[i, j].plot(x, [r[key] for r in rows], ls, color=col, linewidth=2, marker="o", markersize=5,
+                                label=name)
+        axes[0, j].set_title(title, color=TEXT, fontsize=10, loc="left")
+        axes[0, j].set_ylim(0, 1)
+        axes[1, j].set_ylim(0, 0.6)
+        axes[1, j].set_xticks([0, 1, 2, 3], ["temiz", "hafif", "orta", "yoğun"], fontsize=8, color=TEXT)
+        for i in range(2):
+            style(axes[i, j], ("Duyarlılık" if i == 0 else "Yanlış alarm / kare") if j == 0 else "")
+    h, lab = axes[0, 0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.suptitle("Yapay kötü havada DUT takip videoları (6 video, 1100 kare)", color=TEXT, fontsize=10, x=0.01,
+                 ha="left", y=0.985)
+    fig.legend(h, lab, frameon=False, fontsize=8, loc="upper left", ncol=3, bbox_to_anchor=(0.005, 0.95))
+    fig.savefig(OUT / "kotu_hava.png", facecolor=SURFACE)
+    plt.close(fig)
+
+
 def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -124,6 +161,7 @@ def main():
     recall_by_size()
     false_alarms()
     speed()
+    weather()
     print("\n".join(str(p) for p in sorted(OUT.glob("*.png"))))
 
 

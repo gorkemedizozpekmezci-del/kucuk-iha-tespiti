@@ -46,3 +46,16 @@ crop:
   pad_ratio: 0.5            # kutuyu her yönden %50 genişlet (bağlam)
   min_size: 24              # kırpıntı en az 24x24 piksel
   out_size: 64              # CNN girişi 64x64
+
+enhance:                    # kötü hava / düşük ışık uyarlaması (src/drone/visibility.py)
+  enabled: false
+  mode: auto                # auto = her karede koşulu tahmin et | normal | gece | sis | yagis (zorla)
+  night_brightness: 75      # ham gri medyan bundan düşükse gece (temiz DUT: %5'lik 91; yapay gece-1: %95'lik 61)
+  fog_contrast: 150         # p99 - p1 bundan küçük VE ...
+  fog_min_brightness: 90    # ... gri medyan bundan büyükse sis (temiz DUT kontrastı: %5'lik 164)
+  precip_blobs_per_mpx: 150 # yerini değiştiren küçük parlak leke, son 9 karenin medyanı (320 px, megapiksel başına)
+  night_threshold: 0.9      # gece algılanınca CNN eşiği (ayar videoları 09,11,14: yoğun gecede YA 0,81 -> 0,08)
+  night_fix: false          # gece: medyan + CLAHE. Ölçümde duyarlılığı düşürdü (gece-2: %36 -> %18), kapalı
+  fog_fix: false            # sis: CLAHE. Ölçümde duyarlılığı düşürdü (sis-3: %57 -> %53), kapalı
+  clahe_clip: 2.0
+  smooth: 5                 # koşul kararı son 5 karenin çoğunluğu
