@@ -24,7 +24,7 @@ Ayrıntılar, ablasyonlar ve tüm tablolar: [docs/deney_notlari.md](docs/deney_n
 | H1 veri | ≥ 3.000 kırpıntı, %70/15/15 | 64.473 kırpıntı (DUT, FBD-SV-2024, Mendeley); video / benzerlik grubu bazında bölüm |
 | H2 aday üretimi | test videolarındaki drone'ların ≥ %90'ı adayla yakalanır, ≤ 20 aday/kare | **Kısmen.** Gökyüzü önünde (sade arka plan) %92,3 (DUT val), takip videolarında %98–100; tüm drone'lar için %60,8 (DUT val). Bina / ağaç önündeki drone'lar hedefi düşürüyor. 19,1 aday/kare |
 | H3 hafif CNN | drone F1 ≥ 0,90, model < 10 MB | drone F1 0,905 (3 sınıf), 0,59 MB |
-| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); tüm hava ayarıyla 46 / 30 FPS; YOLO11n tek görüntüde doğrulukta önde; hareket kotasıyla sabit kameralı videolarda (0,856 / 0,774) ve gece / yoğun karda bizim sistem önde (aşağıda) |
+| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); tüm hava ayarıyla 46 / 30 FPS; YOLO11n tek görüntüde ve (kötü hava eğitimiyle) gece / kar / yağmurda önde; hareket kotasıyla sabit kameralı videolarda (0,856 / 0,774) ve bina / ağaç önünde bizim sistem önde (aşağıda) |
 | H5 çözümleme, demo | hata türleri, demo videosu, yeniden üretilebilir depo | [hata çözümlemesi](docs/figures/hata_cozumlemesi.md), `scripts/demo.py` / `demo.bat`, bu depo |
 
 **YOLO11n ile karşılaştırma** (aynı veri ve bölümlerle eğitildi, aynı eşleşme kuralıyla ölçüldü). Eşleşme kuralı:
@@ -65,10 +65,22 @@ arka plana "hayalet" olarak karıştığı için) ve kotayı 40'a çıkarmak dah
 | Kuş videoları (drone yok): yanlış alarm / dk (eski CNN / tüm hava CNN) | 34,7 / 29,3 | 60,8 / 38,2 | **0** |
 | İz takibi: izlenen kare oranı | 0,716 | **0,932** | – |
 
+Kötü hava eğitimli YOLO11n takip videolarında: duyarlılık 0,732, IoU ≥ 0,5 0,633, kare başına yanlış alarm 0,141;
+kuş videolarında 0 (DUT test fotoğraflarında 0,904).
+
 Sabit kamerada artık YOLO11n'den daha fazla drone bulunuyor; bedeli yanlış alarm (özellikle sallanan ağaç ve kuşlarda).
 Kota hareket bilgisine dayandığı için tek görüntüde (DUT test fotoğrafları) etkisi yoktur. Raporun H2–H4 tablolarını
 yeniden üretebilmek için `configs/default.yaml`'da kapalı, demo ve yer kontrol istasyonunun kullandığı
 `configs/tum_hava.yaml`'da açıktır.
+
+## CNN ne kadar emin? Kalibrasyon
+
+CNN her aday için drone / kuş / arka plan olasılığı verir. Ara değerlerde fazla emin: ham 0,75 drone olasılığının
+gerçek karşılığı ~%48. Drone olasılığına özel izotonik regresyon (doğrulama setinde) test setinde drone ECE'yi
+0,033'ten 0,010'a indiriyor; yer kontrol istasyonu hedef panelinde kalibre üç olasılığı gösterir (eşikler ham
+olasılıkla çalışır). `python scripts/calibration.py`
+
+![Kalibrasyon](docs/figures/kalibrasyon.png)
 
 ## Kötü hava ve gece
 
@@ -89,16 +101,21 @@ tohumlu). İki iyileştirme yapıldı:
 Nihai = tüm hava CNN'i + görüş uyarlaması + hareket kotası 8 (`configs/tum_hava.yaml`); kotasız sonuçlar deney
 notlarında.
 
-| Koşul (duyarlılık) | Başlangıç | Nihai | YOLO11n |
-|---|---|---|---|
-| Temiz | 0,655 | 0,821 | **0,884** |
-| Sis (hafif / orta / yoğun) | 0,718 / 0,682 / 0,571 | 0,819 / 0,734 / **0,850** | **0,867 / 0,829** / 0,696 |
-| Gece (hafif / orta / yoğun) | 0,655 / 0,355 / 0,000 | **0,785 / 0,626 / 0,180** | 0,756 / 0,155 / 0,000 |
-| Yağmur (hafif / orta / yoğun) | 0,474 / 0,484 / 0,436 | 0,606 / 0,590 / 0,566 | **0,860 / 0,837 / 0,810** |
-| Kar (hafif / orta / yoğun) | 0,439 / 0,415 / 0,413 | 0,579 / **0,592 / 0,551** | **0,730** / 0,539 / 0,315 |
+Adil karşılaştırma için YOLO11n de aynı yolla kötü havaya uyarlandı: temiz modelden başlayıp eğitim görüntülerinin
+%30'una yapay hava eklenerek 15 epoch ince ayar (`scripts/make_yolo_weather_dataset.py`).
 
-Sonuç: temiz havada, hafif / orta siste ve yağmurda YOLO11n önde; **yoğun siste, gecede ve orta / yoğun karda** nihai
-sistem daha dayanıklı. Bedeli: kare başına yanlış alarm temiz havada 0,10'dan 0,23'e çıkıyor (YOLO11n 0,03). Sınırlar:
+| Koşul (duyarlılık) | Bizim, başlangıç | Bizim, nihai | YOLO11n (temiz veriyle) | YOLO11n (kötü hava eğitimli) |
+|---|---|---|---|---|
+| Temiz | 0,655 | 0,821 | **0,884** | 0,844 |
+| Sis (hafif / orta / yoğun) | 0,718 / 0,682 / 0,571 | 0,819 / 0,734 / **0,850** | **0,867** / 0,829 / 0,696 | 0,845 / **0,834** / 0,795 |
+| Gece (hafif / orta / yoğun) | 0,655 / 0,355 / 0,000 | 0,785 / 0,626 / 0,180 | 0,756 / 0,155 / 0,000 | **0,814 / 0,755 / 0,470** |
+| Yağmur (hafif / orta / yoğun) | 0,474 / 0,484 / 0,436 | 0,606 / 0,590 / 0,566 | **0,860 / 0,837 / 0,810** | 0,825 / 0,805 / 0,778 |
+| Kar (hafif / orta / yoğun) | 0,439 / 0,415 / 0,413 | 0,579 / 0,592 / 0,551 | 0,730 / 0,539 / 0,315 | **0,770 / 0,736 / 0,678** |
+| Bina / ağaç önü (temiz) | 0,359 | **0,770** | 0,735 | 0,639 |
+
+Sonuç: iki sistem de kötü havayla eğitilince **gece, kar ve yağmurda YOLO11n önde**; bizim sistem yoğun siste ve bina /
+ağaç önündeki drone'larda önde. Kötü hava eğitimi iki modele de büyük kazanç sağladı (gece-2: bizim 0,355 → 0,626,
+YOLO11n 0,155 → 0,755). Bizim yanlış alarmımız daha yüksek: temiz havada kare başına 0,23 (YOLO11n 0,06). Sınırlar:
 
 - Hava yapay; gerçek yağmur / kar / sis videosunda doğrulanmadı (yerden çekilmiş açık lisanslı video bulunamadı).
 - Gerçek bir gece videosunda (Pexels, LED ışıklı drone) tüm hava CNN'i drone'u 0,59–0,78 olasılıkla görüyor: eşik
@@ -222,6 +239,10 @@ python scripts/eval_weather.py --tag ours_baseline                              
 python scripts/train_cnn.py --config configs/cnn_weather_ft.yaml --name cnn3mb_hava_ft      # tüm hava ince ayarı
 python scripts/eval_weather.py --run models/cnn3mb_tumhava --enhance auto --tag ours_nihai  # kotasız
 python scripts/eval_weather.py --system yolo --tag yolo
+python scripts/make_yolo_weather_dataset.py   # YOLO11n kötü hava ince ayarı (project= tam yol verin)
+yolo detect train data=data/yolo_hava/data.yaml model=runs/yolo/yolo11n/weights/best.pt epochs=15 optimizer=SGD lr0=0.003 warmup_epochs=1 close_mosaic=5 project=<proje>/runs/yolo name=yolo11n_hava
+python scripts/eval_weather.py --system yolo --weights runs/yolo/yolo11n_hava/weights/best.pt --tag yolo_hava
+python scripts/calibration.py                 # CNN kalibrasyonu
 python scripts/eval_real_videos.py --run models/cnn3mb_tumhava --enhance auto --tag tumhava  # Pexels, nitel
 
 # Bina / ağaç önü: hareket kotası (ayar videoları, sonra test)

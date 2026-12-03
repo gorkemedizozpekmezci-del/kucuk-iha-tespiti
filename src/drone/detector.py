@@ -5,6 +5,7 @@
   opencv : OpenCV DNN modülü, ONNX modelinden (ek kütüphane gerektirmez)
   ort    : ONNX Runtime (CPU)
 """
+import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,8 @@ from .model import DroneNet
 class Detection:
     box: tuple      # (x, y, w, h) orijinal kare koordinatlarında
     prob: float     # drone olasılığı
-    source: str     # adayı üreten kaynak: tophat / motion
+    source: str     # adayı üreten kaynak: tophat / motion / iz
+    probs: tuple = ()  # tüm sınıfların olasılıkları (Classifier.classes sırasıyla), ör. (drone, kuş, arka plan)
 
 
 def load_checkpoint(run_dir, device="cpu"):
@@ -80,6 +82,26 @@ class Classifier:
             self.sess = ort.InferenceSession(str(export_onnx(run_dir)), so, providers=["CPUExecutionProvider"])
         else:
             raise ValueError(backend)
+        # kalibrasyon (scripts/calibration.py): drone olasılığı için izotonik eşleme; yalnız gösterim içindir,
+        # tespit eşikleri ham olasılığa uygulanır
+        self.iso = None
+        cal = Path(run_dir) / "calibration.json"
+        if cal.exists():
+            iso = json.loads(cal.read_text(encoding="utf-8")).get("drone_isotonic")
+            if iso:
+                self.iso = (np.array(iso["x"]), np.array(iso["y"]))
+
+    def calibrated(self, probs):
+        """Ham sınıf olasılıkları -> kalibre olasılıklar (toplam 1). Drone izotonik eşlemeyle düzeltilir, kalan
+        olasılık diğer sınıflara ham oranlarıyla dağıtılır. Kalibrasyon dosyası yoksa ham değerler döner."""
+        p = np.asarray(probs, dtype=float)
+        if self.iso is None or len(p) == 0:
+            return p
+        di = self.classes.index("drone")
+        pd = float(np.interp(p[di], *self.iso))
+        rest = np.delete(p, di)
+        rest = rest / rest.sum() * (1 - pd) if rest.sum() > 0 else np.full(len(rest), (1 - pd) / max(len(rest), 1))
+        return np.insert(rest, di, pd)
 
     def __call__(self, blob):
         """blob: NCHW float32 -> sınıf olasılıkları (N, K)"""
@@ -136,7 +158,7 @@ def merge_detections(dets, pad=0.5):
         x1 = max(d.box[0] + d.box[2] for d in g)
         y1 = max(d.box[1] + d.box[3] for d in g)
         best = max(g, key=lambda d: d.prob)
-        out.append(Detection((x0, y0, x1 - x0, y1 - y0), best.prob, best.source))
+        out.append(Detection((x0, y0, x1 - x0, y1 - y0), best.prob, best.source, best.probs))
     return out
 
 
@@ -211,7 +233,7 @@ class Detector:
         if self.gen.vis is not None and self.gen.condition == "gece":
             thr = max(thr, self.cfg.get("enhance", {}).get("night_threshold", thr))
         self.timings["esik"] = thr
-        dets = [Detection(b, float(p[self.drone_idx]), src)
+        dets = [Detection(b, float(p[self.drone_idx]), src, tuple(float(v) for v in p))
                 for b, p, src in zip(boxes, probs, srcs) if p[self.drone_idx] >= thr]
         if self.merge_pad is not None:
             dets = merge_detections(dets, self.merge_pad)

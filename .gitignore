@@ -4,6 +4,7 @@ __pycache__/
 data/raw/
 data/crops/
 data/yolo/
+data/yolo_hava/
 outputs/
 runs/
 *.pt

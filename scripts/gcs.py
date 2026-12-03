@@ -211,7 +211,7 @@ class GCS:
         self.target_img = tk.Label(row, bg="black", image=self._blank, bd=0)
         self.target_img.pack(side="left")
         self.target_txt = tk.Label(row, text="hedef yok", bg=C["panel"], fg=C["text"], justify="left",
-                                   anchor="nw", font=("Consolas", 9), width=34, height=9)
+                                   anchor="nw", font=("Consolas", 9), width=36, height=11)
         self.target_txt.pack(side="left", fill="both", expand=True, padx=(10, 0))
 
         s = section("İZLER")
@@ -437,12 +437,17 @@ class GCS:
         prev = self.det.gen.prev_gray
         t0 = time.perf_counter()
         dets, probs, boxes = self.det(frame, self.tracker.hints() if self.args.hints else None)
+        det_probs = {tuple(d.box): d.probs for d in dets}  # izlere üç sınıf olasılığını taşımak için
         self.times.append(time.perf_counter() - t0)
         raw = [(d.box, d.prob) for d in dets]
         conf_set = {tuple(b) for b, _ in self.tf(raw)}
         self.frame_idx += 1
         t = self.frame_idx / self.source.fps
-        for kind, tr in self.tracker.update(raw, conf_set, t):
+        events = self.tracker.update(raw, conf_set, t)
+        for tr in self.tracker.tracks:
+            if tr.misses == 0 and tuple(tr.box) in det_probs:
+                tr.class_probs = det_probs[tuple(tr.box)]
+        for kind, tr in events:
             if kind == "onay":
                 cx, cy = center(tr.box)
                 self.log(f"HEDEF-{tr.id} onaylandı | güven {tr.prob:.2f} | konum ({cx:.0f}, {cy:.0f}) px", "red", t)
@@ -577,8 +582,14 @@ class GCS:
         brackets(view, ((x - x0) * k, (y - y0) * k, w * k, h * k), BGR["red"], 1)
         self._target_photo = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(view, cv2.COLOR_BGR2RGB)))
         self.target_img.configure(image=self._target_photo)
-        lines = [f"HEDEF-{tr.id}", "",
-                 f"güven   {tr.prob:.2f} (en yüksek {tr.max_prob:.2f})",
+        lines = [f"HEDEF-{tr.id}", ""]
+        cp = getattr(tr, "class_probs", ())
+        if cp:  # kalibre üç sınıf olasılığı (scripts/calibration.py)
+            cal = self.det.clf.calibrated(cp)
+            names = {"drone": "drone", "bird": "kuş", "background": "arka plan"}
+            lines.append(" · ".join(f"{names.get(c, c)} %{100 * v:.0f}" for c, v in zip(self.det.clf.classes, cal)))
+            lines.append("(kalibre olasılık)")
+        lines += [f"ham     {tr.prob:.2f} (en yüksek {tr.max_prob:.2f})",
                  f"boyut   {w:.0f} x {h:.0f} px",
                  f"konum   {cx:.0f}, {cy:.0f} px"]
         if self.args.hfov:

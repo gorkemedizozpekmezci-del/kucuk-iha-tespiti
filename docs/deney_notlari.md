@@ -615,6 +615,57 @@ Karar: `configs/tum_hava.yaml` (demo, yer kontrol istasyonu) kota 8; `configs/de
 tabloları yeniden üretilebilsin). Kota hareket bilgisine dayandığı için tek görüntüde etkisi yok; hareketli kamerada
 kare farkı arka planı da yakaladığından kazanç daha az beklenir (ölçülmedi).
 
+## YOLO11n'yi de kötü havayla eğitmek (adil karşılaştırma)
+
+Önceki kötü hava karşılaştırmasında bizim CNN kötü hava artırmasıyla ince ayarlanmış, YOLO11n ise yalnız temiz veriyle
+eğitilmişti. Aynı yol YOLO11n'ye de uygulandı (`scripts/make_yolo_weather_dataset.py`): eğitim görüntülerinin %30'una
+(3.946 görüntü) rastgele yapay hava (tam karede, şiddet 1–3), doğrulama / test temiz; temiz YOLO11n'den başlayıp 15
+epoch, SGD lr0 0,003 (temiz eğitimin 0,3 katı, CNN ince ayarındaki gibi), RTX 4060'ta ~50 dk. En iyi doğrulama mAP50
+0,787. Fark: CNN her epoch'ta yeni rastgele hava görüyor, YOLO11n'de her görüntünün tek sabit havalı kopyası var.
+
+Not: Ultralytics'in genel ayarındaki `runs_dir` başka bir projeye işaret ettiği için ilk çıktı oraya yazıldı; buraya
+taşındı (`runs/yolo/yolo11n_hava`). Eğitimde `project=` tam yol verilmeli.
+
+| Koşul | YOLO11n temiz → kötü hava eğitimli (duyarlılık) | YA / kare |
+|---|---|---|
+| temiz | 0,884 → 0,844 | 0,026 → 0,062 |
+| sis 1 / 2 / 3 | 0,867 / 0,829 / 0,696 → 0,845 / 0,834 / 0,795 | → 0,11 / 0,14 / 0,12 |
+| gece 1 / 2 / 3 | 0,756 / 0,155 / 0,000 → 0,814 / 0,755 / 0,470 | → 0,06 / 0,00 / 0,00 |
+| yağmur 1 / 2 / 3 | 0,860 / 0,837 / 0,810 → 0,825 / 0,805 / 0,778 | → 0,05 / 0,02 / 0,02 |
+| kar 1 / 2 / 3 | 0,730 / 0,539 / 0,315 → 0,770 / 0,736 / 0,678 | → 0,01 / 0,02 / 0,00 |
+| bina / ağaç önü (temiz) | 0,735 → 0,639 | |
+
+Temiz kümelerde: DUT test 0,908 → 0,904 (YA / görüntü 0,036 → 0,044); Mendeley 0,946 → 0,961; takip videoları
+(zamansal 3/5) 0,774 → 0,732 (IoU ≥ 0,5 0,679 → 0,633), YA 0,089 → 0,141; FBD kuş videoları 0 → 0 / dk.
+
+Sonuç: adil koşulda gece, kar ve yağmurda YOLO11n bizim nihai sistemden önde (gece-3: 0,470 / 0,180; kar-3: 0,678 /
+0,551). Önceki "gecede ve yoğun karda bizim sistem önde" bulgusu YOLO11n'nin kötü hava görmeden eğitilmesinden
+kaynaklanıyordu. Bizim sistem önde kalanlar: yoğun sis (0,850 / 0,795), bina / ağaç önü (0,770 / 0,639), sabit kameralı
+takip videoları (0,856 / 0,732), model boyutu (0,59 / 5,3 MB) ve tek iş parçacığında hız (33 / 20 FPS).
+
+## CNN kalibrasyonu: "ne kadar emin?" (`scripts/calibration.py`)
+
+CNN her aday için üç olasılık verir (drone / kuş / arka plan, toplam 1). Soru: "%90 drone" dediği kırpıntıların
+gerçekten %90'ı drone mu? Kırpıntı test seti (13.411), T ve izotonik eşleme doğrulama setinde (13.748) seçildi.
+
+| Model | T | Doğruluk | NLL ham → T | ECE ham → T | Drone ECE ham → T → izotonik |
+|---|---|---|---|---|---|
+| cnn3mb | 1,19 | 0,905 | 0,307 → 0,280 | 0,047 → 0,036 | 0,026 → 0,028 → 0,015 |
+| cnn3mb_tumhava | 1,13 | 0,912 | 0,315 → 0,296 | 0,035 → 0,027 | 0,033 → 0,035 → 0,010 |
+
+- ECE düşük görünüyor çünkü kırpıntıların çoğu ~0 ya da ~1 olasılıkta ve doğru. Ama **ara değerlerde model fazla emin**:
+  ham drone olasılığı 0,75 olan kırpıntıların gerçekte ~%45–50'si drone (`docs/figures/kalibrasyon.png`).
+- Sıcaklık ölçekleme (tek T, tüm sınıflar) genel ECE'yi iyileştiriyor ama drone eğrisini düzeltmiyor. Drone olasılığına
+  özel **izotonik regresyon** (PAV, numpy ile; ek kütüphane yok) drone ECE'yi 0,033 → 0,010'a indiriyor.
+  Örnek eşleme (tüm hava): ham 0,75 → %48, 0,98 → %93.
+- Kullanım: `models/<model>/calibration.json` (T + izotonik düğümler). Yer kontrol istasyonunun hedef panelinde
+  kalibre üç olasılık gösterilir (`drone %48 · kuş %10 · arka plan %42`). Tespit eşikleri (0,5, gece 0,9) ham olasılığa
+  uygulanmaya devam eder; ölçülen sonuçların hepsi ham olasılıkla.
+- Ham 0,55 drone / 0,40 kuş olan bir aday kalibre edilince kuş %59 / drone %33 olur: sistem ham eşikle drone der ama
+  kalibre olasılık kuşu daha olası bulur. Bu, gösterilmesi gereken gerçek bir belirsizlik.
+- Sınır: kırpıntı setinin sınıf oranları (drone %20, kuş %13, arka plan %66) videodaki adaylarınkinden farklı
+  (çoğu arka plan); kalibrasyon kırpıntı düzeyinde.
+
 ## Kötü hava ve gece (hocanın sorusu üzerine)
 
 Soru: sistem yağmurda, karda, siste ve gece çalışır mı? Kullanılan üç veri setinin hepsi gündüz, açık / bulutlu havada
@@ -675,6 +726,8 @@ ve parlaklık > 90 → sis. Gürültü tahmini (Immerkær) kar tanelerinden de y
 
 - YOLO11n temiz havada, sisin çoğunda, yağmurda ve hafif karda önde; **orta / yoğun gecede ve orta / yoğun karda**
   nihai sistem önde. YOLO11n de gecede çöküyor (0,155 / 0,000) ve yoğun karda düşüyor (0,315).
+  (Bu karşılaştırmada YOLO11n kötü hava görmeden eğitilmişti. Adil karşılaştırmada, YOLO11n de kötü havayla
+  eğitilince, gece / kar / yağmurda YOLO11n önde: bkz. "YOLO11n'yi de kötü havayla eğitmek".)
 - Temiz havadaki bedel (tüm hava CNN'i, uyarlama kapalı, `eval_e2e.py`): DUT test duyarlılığı 0,553 → 0,555, görüntü
   başına YA 0,399 → 0,515; takip videoları (hareket + zamansal) duyarlılık 0,650 → 0,636, YA 0,096 → 0,119; FBD kuş
   videolarında YA 34,7 → 29,3 / dk. Bu yüzden iki model birlikte tutuldu: raporun H2–H4 sayıları cnn3mb ile, demo ve

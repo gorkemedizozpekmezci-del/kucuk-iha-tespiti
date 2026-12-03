@@ -118,8 +118,10 @@ def speed():
     plt.close(fig)
 
 
-WEATHER = [("ours_baseline", "Başlangıç (cnn3mb)", MUTED, "--"), ("ours_nihai_kota8", "Nihai (tüm hava CNN + görüş uyarlaması + hareket kotası)", OURS, "-"),
-           ("yolo", "YOLO11n", YOLO, "-")]
+WEATHER = [("ours_baseline", "Bizim, başlangıç (cnn3mb)", MUTED, "--"),
+           ("ours_nihai_kota8", "Bizim, nihai (tüm hava CNN + uyarlama + kota)", OURS, "-"),
+           ("yolo", "YOLO11n (temiz veriyle)", YOLO, "--"),
+           ("yolo_hava", "YOLO11n (kötü hava eğitimli)", YOLO, "-")]
 
 
 def weather():
@@ -146,10 +148,10 @@ def weather():
         for i in range(2):
             style(axes[i, j], ("Duyarlılık" if i == 0 else "Yanlış alarm / kare") if j == 0 else "")
     h, lab = axes[0, 0].get_legend_handles_labels()
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.tight_layout(rect=(0, 0, 1, 0.87))
     fig.suptitle("Yapay kötü havada DUT takip videoları (6 video, 1100 kare)", color=TEXT, fontsize=10, x=0.01,
                  ha="left", y=0.985)
-    fig.legend(h, lab, frameon=False, fontsize=8, loc="upper left", ncol=3, bbox_to_anchor=(0.005, 0.95))
+    fig.legend(h, lab, frameon=False, fontsize=8, loc="upper left", ncol=2, bbox_to_anchor=(0.005, 0.955), handlelength=4)
     fig.savefig(OUT / "kotu_hava.png", facecolor=SURFACE)
     plt.close(fig)
 
