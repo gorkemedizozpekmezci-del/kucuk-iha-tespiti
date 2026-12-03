@@ -436,7 +436,7 @@ class GCS:
             frame = self.sim(frame)
         prev = self.det.gen.prev_gray
         t0 = time.perf_counter()
-        dets, probs, boxes = self.det(frame)
+        dets, probs, boxes = self.det(frame, self.tracker.hints() if self.args.hints else None)
         self.times.append(time.perf_counter() - t0)
         raw = [(d.box, d.prob) for d in dets]
         conf_set = {tuple(b) for b, _ in self.tf(raw)}
@@ -675,6 +675,8 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--width", type=int, help="video alanı genişliği (px); verilmezse ekrana göre seçilir")
     ap.add_argument("--no-kalman", action="store_true", help="iz takibinde Kalman filtresini kapat")
+    ap.add_argument("--hints", action="store_true",
+                    help="takip destekli aday: onaylı izin tahmini konumu CNN'e ek aday olarak verilir (deneysel)")
     ap.add_argument("--hfov", type=float, help="kameranın yatay görüş açısı (derece); verilirse az/el gösterilir")
     args = ap.parse_args()
 

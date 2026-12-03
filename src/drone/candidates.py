@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .boxes import nms
+from .boxes import iou, nms
 from .preprocess import preprocess
 from .visibility import Visibility
 
@@ -194,9 +194,11 @@ class CandidateGenerator:
         ecfg = cfg.get("enhance", {})
         self.vis = Visibility(ecfg) if ecfg.get("enabled") else None
         self.condition = "normal"
+        self.bg = None  # kayan ortalama arka plan (motion.method: bg / both)
 
     def reset(self):
         self.prev_gray = None
+        self.bg = None
         self.condition = "normal"
         if self.vis is not None:
             self.vis.reset()
@@ -209,7 +211,7 @@ class CandidateGenerator:
         self.debug[f"{tag}_resp"] = resp
         self.debug[f"{tag}_mask"] = mask
         cands = components_to_candidates(mask, resp, source, self.cfg["filter"])
-        if sky is not None:
+        if sky is not None and (source != "motion" or self.cfg["motion"].get("sky_weight", True)):
             # gökyüzüyle çevrili adaylar öne geçsin: skor = tepe yanıt * ağırlık
             floor = self.cfg["sky"]["non_sky_weight"]
             for c in cands:
@@ -260,10 +262,48 @@ class CandidateGenerator:
         mcfg = self.cfg["motion"]
         if mcfg["enabled"] and self.prev_gray is not None and self.prev_gray.shape == gray.shape:
             resp = motion_response(self.prev_gray, gray, mcfg["compensate"])
+            method = mcfg.get("method", "diff")
+            if method in ("bg", "both"):
+                bg_resp = self._background(gray, resp, mcfg)
+                resp = bg_resp if method == "bg" else cv2.max(resp, bg_resp)
             cands += self._from_response(resp, mcfg, "motion", sky)
         self.prev_gray = gray
 
         if cands:
-            keep = nms([c.box for c in cands], np.array([c.score for c in cands]), self.cfg["filter"]["nms_iou"])
-            cands = [cands[i] for i in keep][: self.cfg["filter"]["max_candidates"]]
+            cands = self._select(cands)
         return cands, scale
+
+    def _select(self, cands):
+        """NMS + kota. filter.motion_quota > 0 ise kotanın o kadarı hareket adaylarına ayrılır: bina / ağaç önünde
+        hareket eden drone, puanı yüksek bina kenarlarıyla aynı kota için yarışmaz."""
+        fcfg = self.cfg["filter"]
+        thr, cap, mq = fcfg["nms_iou"], fcfg["max_candidates"], fcfg.get("motion_quota", 0)
+
+        def ranked(cs):
+            keep = nms([c.box for c in cs], np.array([c.score for c in cs]), thr) if cs else []
+            return [cs[i] for i in keep]
+
+        if not mq:
+            return ranked(cands)[:cap]
+        mot = ranked([c for c in cands if c.source == "motion"])[:mq]
+        sel = list(mot)
+        for c in ranked([c for c in cands if c.source != "motion"]):
+            if len(sel) >= cap:
+                break
+            if all(iou(c.box, m.box) <= thr for m in mot):
+                sel.append(c)
+        return sel
+
+    def _background(self, gray, diff, mcfg):
+        """Kayan ortalama arka plan: B <- (1 - a) B + a I ; yanıt = |I - B|.
+
+        Sabit kamerada bina / ağaç gibi durağan yapılar arka plana karışır ve yanıttan tamamen silinir; yavaş hareket
+        eden drone da (iki kare farkında neredeyse kaybolan) belirgin kalır. Kamera hareket edince (iki kare farkının
+        ortalaması motion.bg_reset_diff'i aşınca) arka plan mevcut kareyle yeniden başlatılır.
+        """
+        if self.bg is None or self.bg.shape != gray.shape or float(diff.mean()) > mcfg.get("bg_reset_diff", 6.0):
+            self.bg = gray.astype(np.float32)
+        resp = cv2.absdiff(gray, cv2.convertScaleAbs(self.bg))
+        cv2.accumulateWeighted(gray, self.bg, mcfg.get("bg_alpha", 0.05))
+        self.debug["bg"] = self.bg
+        return resp

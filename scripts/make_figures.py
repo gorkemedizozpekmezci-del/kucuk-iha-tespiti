@@ -118,7 +118,7 @@ def speed():
     plt.close(fig)
 
 
-WEATHER = [("ours_baseline", "Başlangıç (cnn3mb)", MUTED, "--"), ("ours_nihai", "Nihai (ince ayarlı CNN + görüş uyarlaması)", OURS, "-"),
+WEATHER = [("ours_baseline", "Başlangıç (cnn3mb)", MUTED, "--"), ("ours_nihai_kota8", "Nihai (tüm hava CNN + görüş uyarlaması + hareket kotası)", OURS, "-"),
            ("yolo", "YOLO11n", YOLO, "-")]
 
 

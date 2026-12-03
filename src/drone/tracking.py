@@ -165,6 +165,15 @@ class Tracker:
                 events.append(("kayip", tr))
         return events
 
+    def hints(self):
+        """Takip destekli aday: aktif onaylı izlerin bir sonraki kare için tahmin edilen kutuları."""
+        out = []
+        for tr in self.active():
+            cx, cy = tr.future(1)
+            w, h = tr.box[2], tr.box[3]
+            out.append((cx - w / 2, cy - h / 2, w, h))
+        return out
+
     def active(self):
         return [tr for tr in self.tracks if tr.id is not None and tr.misses <= ACTIVE_WITHIN]
 

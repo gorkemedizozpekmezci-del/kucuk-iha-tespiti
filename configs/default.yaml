@@ -27,6 +27,10 @@ sky:                        # gökyüzü maskesi: Sobel + ortalama filtre + Otsu
 motion:                     # ardışık kare farkından aday üretimi
   enabled: true
   compensate: false         # true: ORB + homografi ile kamera hareketini telafi et (ders dışı ek)
+  method: diff              # diff = ardışık kare farkı | bg = kayan ortalama arka plan | both = ikisinin maksimumu
+  bg_alpha: 0.05            # arka plan öğrenme hızı: B <- (1 - a) B + a I
+  bg_reset_diff: 6.0        # kare farkı ortalaması bunu aşarsa (kamera hareketi) arka plan sıfırlanır
+  sky_weight: true          # false: hareket adaylarına gökyüzü ağırlığı uygulanmaz
   threshold: sigma
   sigma_k: 5.0
   fixed_value: 25
@@ -40,6 +44,7 @@ filter:
   max_area: 20000
   max_aspect: 4.0           # uzun ince bileşenleri (tel, çizgi) ele
   max_candidates: 20        # kare başına en fazla aday
+  motion_quota: 0           # >0: kotanın bu kadarı hareket adaylarına ayrılır (bina / ağaç önündeki drone için)
   nms_iou: 0.3
 
 crop:

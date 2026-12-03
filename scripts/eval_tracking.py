@@ -7,7 +7,8 @@ yer gerçeğiyle:
   iz kopması         : drone'a eşleşen izin numarasının değişme sayısı (aynı drone yeni numara aldı)
   drone başına numara: bir videoda drone'a verilen farklı numara sayısı (ideal: 1)
   yanlış iz          : hiçbir karede drone'a eşleşmeyen onaylı izler; yanlış iz-kare / kare
-İsteğe bağlı yapay hava: --weather kar --severity 2
+İsteğe bağlı yapay hava: --weather kar --severity 2. --hints: takip destekli aday (tespit, Kalman izinin tahminini de
+CNN'e verir; iki takipçi yine aynı tespitleri alır).
 
 Örnek:
   python scripts/eval_tracking.py --tag temiz
@@ -82,10 +83,19 @@ def main():
     ap.add_argument("--max-frames", type=int, default=400)
     ap.add_argument("--weather", default="", help="sis | gece | yagmur | kar (boş = temiz)")
     ap.add_argument("--severity", type=int, default=2)
+    ap.add_argument("--hints", action="store_true", help="takip destekli aday (Kalman izinin tahmini CNN'e verilir)")
+    ap.add_argument("--set", action="append", help="aday ayarı üzerine yaz: bolum.anahtar=deger")
     ap.add_argument("--tag", required=True)
     args = ap.parse_args()
 
     cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
+    for it in args.set or []:
+        key, val = it.split("=", 1)
+        *path, last = key.split(".")
+        d = cfg
+        for k in path:
+            d = d[k]
+        d[last] = yaml.safe_load(val)
     det = Detector(cfg, args.run, "opencv", "cpu", 4, 0.5, 0.5, 0.75)
     meters = {"kalmansiz": Meter(), "kalman": Meter()}
     for vi, v in enumerate(args.videos.split(",")):
@@ -99,7 +109,7 @@ def main():
             frame = cv2.imread(str(p))
             if sim:
                 frame = sim(frame)
-            dets, _, _ = det(frame)
+            dets, _, _ = det(frame, trackers["kalman"].hints() if args.hints else None)
             raw = [(d.box, d.prob) for d in dets]
             conf = {tuple(b) for b, _ in tf(raw)}
             for k, trk in trackers.items():

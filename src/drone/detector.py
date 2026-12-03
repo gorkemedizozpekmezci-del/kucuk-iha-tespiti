@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import torch
 
-from .boxes import scale_box
+from .boxes import iou, scale_box
 from .candidates import CandidateGenerator
 from .crops import crop_patch
 from .model import DroneNet
@@ -184,13 +184,22 @@ class Detector:
     def reset(self):
         self.gen.reset()
 
-    def __call__(self, frame):
+    def __call__(self, frame, hints=None):
+        """hints: takip destekli aday kutuları (orijinal koordinat), ör. onaylı izlerin Kalman tahmini. Kotaya
+        sayılmaz; aday üretici drone'u (bina / ağaç önünde) kaçırsa da CNN tahmin edilen konuma bakar."""
         c = self.cfg["crop"]
         t0 = time.perf_counter()
         prev = self.gen.prev_gray
         cands, scale = self.gen(frame)
         t1 = time.perf_counter()
         boxes = [scale_box(cd.box, scale) for cd in cands]
+        srcs = [cd.source for cd in cands]
+        H, W = frame.shape[:2]
+        for h in hints or []:
+            hb = tuple(int(round(v)) for v in h)
+            if hb[2] > 0 and hb[3] > 0 and 0 <= hb[0] + hb[2] / 2 < W and 0 <= hb[1] + hb[3] / 2 < H                     and all(iou(hb, b) <= 0.3 for b in boxes):
+                boxes.append(hb)
+                srcs.append("iz")
         crops = [crop_patch(frame, b, c["pad_ratio"], c["min_size"], c["out_size"])[0] for b in boxes]
         blob = to_blob(crops) if crops else np.zeros((0, 3, 64, 64), np.float32)
         t2 = time.perf_counter()
@@ -202,8 +211,8 @@ class Detector:
         if self.gen.vis is not None and self.gen.condition == "gece":
             thr = max(thr, self.cfg.get("enhance", {}).get("night_threshold", thr))
         self.timings["esik"] = thr
-        dets = [Detection(b, float(p[self.drone_idx]), cd.source)
-                for b, p, cd in zip(boxes, probs, cands) if p[self.drone_idx] >= thr]
+        dets = [Detection(b, float(p[self.drone_idx]), src)
+                for b, p, src in zip(boxes, probs, srcs) if p[self.drone_idx] >= thr]
         if self.merge_pad is not None:
             dets = merge_detections(dets, self.merge_pad)
         gray = self.gen.debug.get("gray")

@@ -38,12 +38,20 @@ from make_mendeley_crops import MEND_DIR, read_yolo  # noqa: E402
 # ------------------------------------------------------------------ sistemler
 
 class OursSystem:
-    def __init__(self, run, backend, threshold, threads, merge_pad=0.5, motion_min=None):
+    def __init__(self, run, backend, threshold, threads, merge_pad=0.5, motion_min=None, overrides=()):
         from drone.detector import Detector
 
         cfg = yaml.safe_load(open(ROOT / "configs" / "default.yaml", encoding="utf-8"))
+        for it in overrides:  # ayar üzerine yaz: bolum.anahtar=deger
+            key, val = it.split("=", 1)
+            *path, last = key.split(".")
+            d = cfg
+            for k in path:
+                d = d[k]
+            d[last] = yaml.safe_load(val)
         self.det = Detector(cfg, run, backend, "cpu", threads, threshold, merge_pad, motion_min)
         extra = f", hareket oranı ≥ {motion_min}" if motion_min is not None else ""
+        extra += "".join(f", {o}" for o in overrides)
         self.name = f"bizim ({Path(run).name}, eşik {threshold}, birleştirme {merge_pad}{extra})"
 
     def reset(self):
@@ -216,6 +224,7 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="dut: en fazla bu kadar görüntü")
     ap.add_argument("--max-videos", type=int, default=0, help="fbd: en fazla bu kadar video")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--set", action="append", default=[], help="bizim sistem: aday ayarı üzerine yaz, bolum.anahtar=deger")
     ap.add_argument("--temporal", default="", help="zamansal doğrulama k/n, ör. 3/5 (yalnız video kümelerine uygulanır)")
     ap.add_argument("--trk-videos", default="video03,video05,video13,video16,video19,video20")
     ap.add_argument("--trk-max-frames", type=int, default=400)
@@ -224,7 +233,7 @@ def main():
     if args.system == "ours":
         system = OursSystem(args.run, args.backend, args.threshold, args.threads,
                             None if args.merge_pad < 0 else args.merge_pad,
-                            None if args.motion_min < 0 else args.motion_min)
+                            None if args.motion_min < 0 else args.motion_min, args.set)
     else:
         system = YoloSystem(args.weights, args.conf, args.device)
     video_system = system

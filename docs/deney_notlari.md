@@ -555,6 +555,66 @@ hız (piksel / sn), yön (0° = yukarı, saat yönünde) ve 1 sn'lik tahmini rot
   YOLO11n ağırlıkları eklenmedi (Ultralytics AGPL-3.0); eğitim komutu README'de.
 - Grafikler `scripts/make_figures.py` ile `outputs/figures/`, README'de kullanılanların kopyası `docs/figures/`.
 
+## Bina ve ağaç önündeki drone'lar: hareket kotası
+
+Sorun: DUT testte kaçırılan drone'ların %78'inde aday yok. Bina / ağaç kenarları 20 adaylık kotayı dolduruyor ve
+gökyüzü dışındaki adayların puanı 0,2 ile çarpılıyor (gökyüzündeki drone için iyi, bina önündeki için kötü).
+Sabit kamerada hareket kaynağının bina / ağaç önünde yakalamayı %5 → %37'ye çıkardığı biliniyordu.
+
+Eklenen seçenekler (`src/drone/candidates.py`, hepsi `configs/default.yaml`'da kapalı):
+- `filter.motion_quota`: NMS her kaynakta ayrı yapılır, kotanın bu kadarı hareket adaylarına ayrılır, kalanı top-hat
+  adaylarından (hareket adaylarıyla örtüşmeyenler) doldurulur.
+- `motion.sky_weight`: false ise hareket adaylarına gökyüzü ağırlığı uygulanmaz.
+- `motion.method`: diff (ardışık kare farkı) | bg (kayan ortalama arka plan, B ← (1−α)B + αI, kare farkı ortalaması
+  6'yı aşınca, yani kamera hareket edince, sıfırlanır) | both.
+- Takip destekli aday (`Detector(frame, hints)`, `Tracker.hints()`): onaylı izin Kalman tahmini kotaya sayılmadan CNN'e
+  ek aday olarak verilir.
+
+### Ayar videoları (video09, 11, 14; temiz; cnn3mb; 557 drone karesi)
+
+| Ayar | Aday yakalama | Duyarlılık | Sade | Karmaşık | YA / kare |
+|---|---|---|---|---|---|
+| A: temel | 0,625 | 0,596 | 0,968 | 0,450 | 0,047 |
+| yalnız gökyüzü ağırlığı kapalı | 0,966 | 0,943 | 0,968 | 0,932 | 0,092 |
+| kota 5, ağırlık kapalı | 0,964 | 0,944 | 0,987 | 0,927 | 0,072 |
+| kota 8, ağırlık kapalı | 0,969 | 0,950 | 0,987 | 0,935 | 0,087 |
+| **kota 8, ağırlık açık (seçilen)** | **0,973** | **0,957** | 0,987 | **0,945** | 0,075 |
+| kota 8 + arka plan modeli (bg) | 0,937 | 0,815 | 0,968 | 0,755 | 0,097 |
+| kota 8 + diff ve bg birlikte | 0,941 | 0,829 | 0,968 | 0,775 | 0,107 |
+| kota 12 + both | 0,941 | 0,829 | 0,968 | 0,775 | 0,132 |
+| kota yok, max_candidates 40 | 0,664 | 0,634 | 0,968 | 0,502 | 0,107 |
+
+- Kazancın kaynağı hareket adaylarının kotadan atılmaması (kota ya da ağırlığı kaldırmak benzer kazanç veriyor; kota 8
+  + ağırlık açık en düşük yanlış alarmla en yüksek duyarlılığı verdi).
+- Kayan ortalama arka plan daha kötü: drone'un geçtiği bölge arka plana karışıp "hayalet" yanıt bırakıyor, gerçek
+  drone konumuyla yarışıyor. Kotayı büyütmek yetmiyor: fazladan gelen adayları yine kenarlar dolduruyor.
+
+### Test videoları ve diğer kümeler (kota 8)
+
+| Ölçüt | Kotasız | Kota 8 |
+|---|---|---|
+| 6 test videosu, cnn3mb: aday / duyarlılık / sade / karmaşık / YA | 0,787 / 0,655 / 0,869 / 0,359 / 0,103 | 0,961 / 0,832 / 0,880 / 0,765 / 0,170 |
+| Takip videoları (hareket + zamansal), cnn3mb: duyarlılık / IoU ≥ 0,5 / YA | 0,650 / 0,386 / 0,096 | 0,856 / 0,720 / 0,138 |
+| aynı, tüm hava CNN | 0,636 / 0,364 / 0,119 | 0,834 / 0,703 / 0,160 |
+| FBD kuş videoları: YA / dk (kuş kaynaklı), cnn3mb | 34,7 (0,3) | 60,8 (4,1) |
+| aynı, tüm hava CNN | 29,3 (0,3) | 38,2 (2,2) |
+| İz takibi (Kalman): izlenen kare / iz kopması / yanlış iz | 0,716 / 7 / 25 | 0,932 / 13 / 34 |
+
+YOLO11n takip videolarında: duyarlılık 0,774, IoU ≥ 0,5 0,679, YA 0,089; kuş videolarında YA 0. Sabit kameralı
+videolarda kotalı sistem YOLO11n'den daha fazla drone buluyor ve kutuları daha isabetli (IoU ≥ 0,5: 0,720 / 0,679);
+bedeli yanlış alarm. Tüm hava CNN'i kuş videolarındaki artışın çoğunu geri alıyor (60,8 → 38,2 / dk).
+
+Kötü hava (tüm hava CNN + uyarlama + kota 8, `ours_nihai_kota8`): temiz 0,821, sis 0,819 / 0,734 / 0,850, gece 0,785
+/ 0,626 / 0,180, yağmur 0,606 / 0,590 / 0,566, kar 0,579 / 0,592 / 0,551; YA temiz 0,231 (kotasız 0,169).
+
+Takip destekli aday (kota 8, temiz): izlenen kare 0,932 → 0,928 (Kalman), iz kopması Kalman'sızda 20 → 12, Kalman'da
+13 → 11, yanlış iz 34 → 32, yanlış iz / kare 0,469 → 0,504. Net kazanç yok → yer kontrol istasyonunda isteğe bağlı
+(`--hints`).
+
+Karar: `configs/tum_hava.yaml` (demo, yer kontrol istasyonu) kota 8; `configs/default.yaml` kotasız (raporun H2–H4
+tabloları yeniden üretilebilsin). Kota hareket bilgisine dayandığı için tek görüntüde etkisi yok; hareketli kamerada
+kare farkı arka planı da yakaladığından kazanç daha az beklenir (ölçülmedi).
+
 ## Kötü hava ve gece (hocanın sorusu üzerine)
 
 Soru: sistem yağmurda, karda, siste ve gece çalışır mı? Kullanılan üç veri setinin hepsi gündüz, açık / bulutlu havada
@@ -653,6 +713,7 @@ algılanması ve sistemin tepkisi gösterilebilir (gerçek hava olmadığı beli
 - Melez kullanım denenebilir: klasik aday üretici + YOLO yerine hafif CNN değil, YOLO'nun kaçırdığı hareketli küçük hedefler için
   aday üreticinin ek kanal olarak kullanılması.
 - Kuş duyarlılığını artırmak (kaynak dengeli doğrulama, daha fazla gökyüzü kuşu).
+- Hareket kotasının getirdiği yanlış alarmı (sallanan ağaç, kuş) azaltmak: hareket yönü / tutarlılığı, kuş sınıfı eğitimi.
 - Gece: termal kamera ve termal veriyle (ör. Anti-UAV) eğitim; görünür ışıkta gerçek gece videosu için gece eşiğini
   gerçek gece verisinde ayarlamak.
 - Kötü hava: gerçek yağmur / kar / sis videosunda doğrulama; yağış algılamasını gökyüzü bölgesinde iyileştirmek.

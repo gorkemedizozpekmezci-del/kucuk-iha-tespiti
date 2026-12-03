@@ -41,6 +41,13 @@ class Ours:
             cfg["enhance"]["enabled"] = args.enhance != "off"
             if args.enhance != "off":
                 cfg["enhance"]["mode"] = args.enhance
+        for it in args.set or []:  # ayar üzerine yaz: bolum.anahtar=deger
+            key, val = it.split("=", 1)
+            *path, last = key.split(".")
+            d = cfg
+            for k in path:
+                d = d[k]
+            d[last] = yaml.safe_load(val)
         if args.night_threshold is not None:
             cfg.setdefault("enhance", {})["night_threshold"] = args.night_threshold
         self.det = Detector(cfg, args.run, "opencv", "cpu", args.threads, args.threshold, 0.5,
@@ -109,6 +116,7 @@ def main():
     ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
     ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
     ap.add_argument("--threshold", type=float, default=0.5)
+    ap.add_argument("--set", action="append", help="aday ayarı üzerine yaz: bolum.anahtar=deger")
     ap.add_argument("--night-threshold", type=float, default=None, help="gece algılanınca CNN eşiği")
     ap.add_argument("--enhance", default="", help="auto | gece | sis | yagis | off (boş = ayar dosyasındaki gibi)")
     ap.add_argument("--motion-min", type=float, default=0.75)
