@@ -24,7 +24,7 @@ Ayrıntılar, ablasyonlar ve tüm tablolar: [docs/deney_notlari.md](docs/deney_n
 | H1 veri | ≥ 3.000 kırpıntı, %70/15/15 | 64.473 kırpıntı (DUT, FBD-SV-2024, Mendeley); video / benzerlik grubu bazında bölüm |
 | H2 aday üretimi | test videolarındaki drone'ların ≥ %90'ı adayla yakalanır, ≤ 20 aday/kare | **Kısmen.** Gökyüzü önünde (sade arka plan) %92,3 (DUT val), takip videolarında %98–100; tüm drone'lar için %60,8 (DUT val). Bina / ağaç önündeki drone'lar hedefi düşürüyor. 19,1 aday/kare |
 | H3 hafif CNN | drone F1 ≥ 0,90, model < 10 MB | drone F1 0,905 (3 sınıf), 0,59 MB |
-| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); tüm hava ayarıyla 46 / 30 FPS; YOLO11n tek görüntüde ve (kötü hava eğitimiyle) gece / kar / yağmurda önde; hareket kotasıyla sabit kameralı videolarda (0,856 / 0,774) ve bina / ağaç önünde bizim sistem önde (aşağıda) |
+| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); tüm hava ayarıyla 46 / 30 FPS; YOLO11n tek görüntüde ve (kötü hava eğitimiyle) gece / kar / yağmurda önde; hareket kotasıyla sabit kameralı videolarda (0,856 / 0,774) ve bina / ağaç önünde bizim sistem önde (aşağıda); isteğe bağlı melez mod (bizim + YOLO11n) her koşulda en yüksek duyarlılık, daha yavaş |
 | H5 çözümleme, demo | hata türleri, demo videosu, yeniden üretilebilir depo | [hata çözümlemesi](docs/figures/hata_cozumlemesi.md), `scripts/demo.py` / `demo.bat`, bu depo |
 
 **YOLO11n ile karşılaştırma** (aynı veri ve bölümlerle eğitildi, aynı eşleşme kuralıyla ölçüldü). Eşleşme kuralı:
@@ -127,6 +127,42 @@ YOLO11n 0,155 → 0,755). Bizim yanlış alarmımız daha yüksek: temiz havada 
 
 Ayrıntılar: [docs/deney_notlari.md](docs/deney_notlari.md) "Kötü hava ve gece".
 
+## Melez mod: bizim sistem + YOLO11n (isteğe bağlı)
+
+Ölçümler iki sistemin birbirini tamamladığını gösterdi: YOLO11n tek karede, gecede ve karda güçlü; bizim sistem kare
+farkı sayesinde sabit kamerada ve bina / ağaç önünde YOLO11n'nin kaçırdığı hareketli drone'ları buluyor. Melez modda
+iki sistem aynı karede çalışır, tespitleri birleştirilir (`src/drone/hybrid.py`), sonra aynı hareket koşulu ve zamansal
+doğrulama uygulanır:
+
+- iki sistemin aynı drone'a verdiği tespitler tek tespit olur (kutu YOLO11n'ninki; kaynak "ikisi de"),
+- yalnız YOLO11n'nin bulduğu tespit olduğu gibi alınır,
+- yalnız bizim sistemin bulduğu tespit, CNN drone olasılığı ≥ 0,9 ise alınır. Melezin yanlış alarmının çoğu bu
+  tespitlerden geliyordu; eşik ayar videolarında (video09, 11, 14) seçildi.
+
+Ana sistem yine bizimkidir (raporun H1–H4 sonuçları); melez, YOLO11n karşılaştırmasından çıkan bir deney ve yer kontrol
+istasyonunda isteğe bağlı bir moddur (`--hybrid`). YOLO11n ağırlıkları (AGPL-3.0) depoda yoktur, yeniden eğitilmelidir.
+
+| Ölçüt | Bizim, nihai | YOLO11n (kötü hava eğitimli) | Melez |
+|---|---|---|---|
+| Temiz (bina / ağaç önü) | 0,821 (0,770) | 0,844 (0,639) | **0,921 (0,824)** |
+| Sis (hafif / orta / yoğun) | 0,819 / 0,734 / 0,850 | 0,845 / 0,834 / 0,795 | **0,921 / 0,886 / 0,865** |
+| Gece (hafif / orta / yoğun) | 0,785 / 0,626 / 0,180 | 0,814 / 0,755 / 0,470 | **0,877 / 0,782 / 0,508** |
+| Yağmur (hafif / orta / yoğun) | 0,606 / 0,590 / 0,566 | 0,825 / 0,805 / 0,778 | **0,826 / 0,806 / 0,779** |
+| Kar (hafif / orta / yoğun) | 0,579 / 0,592 / 0,551 | 0,770 / 0,736 / 0,678 | **0,776 / 0,749 / 0,701** |
+| Temiz, yanlış alarm / kare | 0,231 | **0,062** | 0,181 |
+| Takip videoları: duyarlılık / IoU ≥ 0,5 / YA kare | 0,834 / 0,703 / 0,160 | 0,732 / 0,633 / **0,141** | **0,894 / 0,757** / 0,207 |
+| Kuş videoları (FBD), drone yanlış alarmı | 38,2 / dk | **0 / dk** | 7,3 / dk |
+| Kuş görüntülerine drone deme (Mendeley) | %14,1 | **%0,6** | %2,9 |
+| Kare başına süre, 640×480 (aynı oturumda, bkz. not) | **84 ms** | CPU 132 ms / GPU 38 ms | CPU 216 ms / GPU 123 ms |
+
+Hız notu: bu üç ölçüm aynı oturumda, bilgisayar önceki ölçümlerden (bizim sistem 46 FPS ≈ 22 ms) yaklaşık 4 kat yavaş
+çalışırken alındı; mutlak değerler değil oranlar anlamlı. Melez CPU'da bizim sistemin ~2,6 katı, YOLO11n GPU'dayken
+~1,5 katı süre alıyor; YOLO11n burada PyTorch ile çalışıyor (ONNX değil). Melez, düşük donanım hedefine değil,
+GPU'lu bir yer istasyonuna uygun.
+
+Melez her koşulda en yüksek duyarlılığı veriyor; bedeli YOLO11n'ye göre daha fazla yanlış alarm ve iki modeli birden
+çalıştırmanın getirdiği yavaşlık. Ayrıntılar: deney notlarında "Melez mod".
+
 ## Kurulum
 
 ```powershell
@@ -167,6 +203,7 @@ python scripts/gcs.py                       # ya da yki.bat'a çift tıklayın; 
 python scripts/gcs.py --input video.mp4
 python scripts/gcs.py --camera 0 --hfov 62  # web kamerası; yatay görüş açısı verilirse azimut / yükseliş gösterilir
 python scripts/gcs.py --input "rtsp://kullanici:sifre@192.168.1.10:554/stream1"   # ya da arayüzde "IP kamera"
+python scripts/gcs.py --hybrid              # melez mod: bizim sistem + YOLO11n (runs/yolo/yolo11n_hava, ultralytics gerekir)
 ```
 
 Aynı tespit hattının üstüne izleme ekranı: onaylanan tespitlere kalıcı numara (HEDEF-1, HEDEF-2, ...) ve iz kuyruğu,
@@ -249,6 +286,11 @@ python scripts/eval_real_videos.py --run models/cnn3mb_tumhava --enhance auto --
 python scripts/eval_weather.py --videos video09,video11,video14 --kinds temiz --enhance off --set filter.motion_quota=8 --tag ayar_bina_kota8
 python scripts/eval_e2e.py --system ours --sets trk fbd --motion-min 0.75 --temporal 3/5 --set filter.motion_quota=8 --tag ours_merge_m075_t35_kota8
 python scripts/eval_weather.py --run models/cnn3mb_tumhava --config configs/tum_hava.yaml --tag ours_nihai_kota8
+
+# Melez mod (bizim + YOLO11n)
+python scripts/eval_weather.py --system hybrid --run models/cnn3mb_tumhava --config configs/tum_hava.yaml --weights runs/yolo/yolo11n_hava/weights/best.pt --ours-only-min 0.9 --tag hybrid09
+python scripts/eval_e2e.py --system hybrid --run models/cnn3mb_tumhava --weights runs/yolo/yolo11n_hava/weights/best.pt --ours-only-min 0.9 --set filter.motion_quota=8 --sets trk fbd --motion-min 0.75 --temporal 3/5 --tag hybrid09_m075_t35
+python scripts/bench_pipeline.py --backend opencv --run models/cnn3mb_tumhava --config configs/tum_hava.yaml --hybrid runs/yolo/yolo11n_hava/weights/best.pt --yolo-device 0
 
 # İz takibi (Kalman) ve aşama figürü
 python scripts/eval_tracking.py --tag temiz

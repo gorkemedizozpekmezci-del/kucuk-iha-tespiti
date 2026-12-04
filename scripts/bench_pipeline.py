@@ -10,6 +10,7 @@ DUT takip videolarından kareler 640x480'e ölçeklenir, dedektör kare kare
 """
 import argparse
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -32,6 +33,8 @@ def main():
     ap.add_argument("--frames", type=int, default=150, help="video başına ölçülen kare")
     ap.add_argument("--size", default="640x480")
     ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
+    ap.add_argument("--hybrid", help="melez: YOLO11n ağırlıkları (Ultralytics), bizim hattın ardından çalışır")
+    ap.add_argument("--yolo-device", default="cpu", help="melezde YOLO11n cihazı: cpu ya da 0 (GPU)")
     ap.add_argument("--set", action="append", help="aday ayarı üzerine yaz: bolum.anahtar=deger")
     args = ap.parse_args()
 
@@ -47,21 +50,37 @@ def main():
     W, H = (int(v) for v in args.size.split("x"))
     det = Detector(cfg, args.run, args.backend, args.device, args.threads)
 
-    stats = {k: [] for k in ("aday", "kırpma", "cnn", "toplam", "n_aday")}
+    yolo = None
+    if args.hybrid:  # melez: bizim hat + YOLO11n, art arda (aynı iş parçacığı)
+        import torch
+        from drone.hybrid import YoloDetector
+        torch.set_num_threads(args.threads)
+        yolo = YoloDetector(args.hybrid, device=args.yolo_device)
+    stats = {k: [] for k in ("aday", "kırpma", "cnn", "toplam", "n_aday", "yolo", "melez")}
     for v in args.videos.split(","):
         det.reset()
         frames = [cv2.resize(cv2.imread(str(p)), (W, H), interpolation=cv2.INTER_AREA)
                   for p, _ in list(dut_tracking(v))[: args.frames + 5]]
         for i, f in enumerate(frames):
             det(f)
+            ty = 0.0
+            if yolo is not None:
+                t0 = time.perf_counter()
+                yolo(f)
+                ty = time.perf_counter() - t0
             if i >= 5:  # ilk kareler ısınma
-                for k in stats:
+                for k in ("aday", "kırpma", "cnn", "toplam", "n_aday"):
                     stats[k].append(det.timings[k])
+                stats["yolo"].append(ty)
+                stats["melez"].append(det.timings["toplam"] + ty)
 
     m = {k: float(np.mean(v)) for k, v in stats.items()}
     print(f"{Path(args.run).name} | {args.backend} | {args.threads} iş parçacığı | {W}x{H} | {len(stats['toplam'])} kare")
     print(f"  aday {1000 * m['aday']:6.1f} ms | kırpma {1000 * m['kırpma']:5.1f} ms | cnn {1000 * m['cnn']:6.1f} ms "
           f"| toplam {1000 * m['toplam']:6.1f} ms -> {1 / m['toplam']:5.1f} FPS | ort. {m['n_aday']:.1f} aday")
+    if yolo is not None:
+        print(f"  melez: YOLO11n ({args.yolo_device}) {1000 * m['yolo']:6.1f} ms | bizim + YOLO {1000 * m['melez']:6.1f} ms "
+              f"-> {1 / m['melez']:5.1f} FPS")
 
 
 if __name__ == "__main__":

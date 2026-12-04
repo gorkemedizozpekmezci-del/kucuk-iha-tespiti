@@ -643,6 +643,76 @@ Sonuç: adil koşulda gece, kar ve yağmurda YOLO11n bizim nihai sistemden önde
 kaynaklanıyordu. Bizim sistem önde kalanlar: yoğun sis (0,850 / 0,795), bina / ağaç önü (0,770 / 0,639), sabit kameralı
 takip videoları (0,856 / 0,732), model boyutu (0,59 / 5,3 MB) ve tek iş parçacığında hız (33 / 20 FPS).
 
+## Melez mod: bizim sistem + YOLO11n (`src/drone/hybrid.py`)
+
+Neden: adil karşılaştırmada iki sistemin güçlü yanları farklı çıktı. YOLO11n tek karede, gece / kar / yağmurda önde;
+bizim sistem kare farkıyla sabit kamerada ve bina / ağaç önünde önde. İki sistemin tespitleri kare başına birleştirilir,
+ardından aynı hareket koşulu ve zamansal doğrulama:
+
+- eşleşen (gevşek kural: IoU > 0,1 ya da merkez içeride, boyut oranı ≤ 4) tespitler tek tespit: kutu YOLO11n'ninki
+  (daha isabetli), puan ikisinin büyüğü, kaynak "ikisi"
+- yalnız YOLO11n'nin bulduğu: olduğu gibi (güven ≥ 0,25)
+- yalnız bizim sistemin bulduğu: CNN drone olasılığı ≥ `ours_only_min` ise
+
+Sistemler: bizim = `models/cnn3mb_tumhava` + `configs/tum_hava.yaml` (uyarlama, kota 8); YOLO11n = kötü hava eğitimli
+(`runs/yolo/yolo11n_hava`).
+
+### `ours_only_min` seçimi (ayar videoları video09, 11, 14)
+
+| ours_only_min | temiz duyarlılık / YA kare | gece-2 | kar-2 |
+|---|---|---|---|
+| yok | 0,989 / 0,097 | 0,817 / 0,015 | 0,975 / 0,067 |
+| 0,9 | 0,989 / 0,060 | 0,817 / 0,015 | 0,975 / 0,027 |
+| 0,97 | 0,989 / 0,055 | 0,808 / 0,013 | 0,975 / 0,018 |
+
+0,9 duyarlılık kaybı olmadan yanlış alarmı düşürüyor; 0,97 gece duyarlılığını biraz düşürüyor → 0,9.
+
+### Test sonuçları
+
+| Koşul (duyarlılık) | Bizim, nihai | YOLO11n hava | Melez, eşiksiz | Melez, 0,9 |
+|---|---|---|---|---|
+| temiz (karmaşık) | 0,821 (0,770) | 0,844 (0,639) | 0,951 (0,896) | 0,921 (0,824) |
+| sis 1 / 2 / 3 | 0,819 / 0,734 / 0,850 | 0,845 / 0,834 / 0,795 | 0,945 / 0,921 / 0,924 | 0,921 / 0,886 / 0,865 |
+| gece 1 / 2 / 3 | 0,785 / 0,626 / 0,180 | 0,814 / 0,755 / 0,470 | 0,877 / 0,782 / 0,508 | 0,877 / 0,782 / 0,508 |
+| yağmur 1 / 2 / 3 | 0,606 / 0,590 / 0,566 | 0,825 / 0,805 / 0,778 | 0,826 / 0,806 / 0,780 | 0,826 / 0,806 / 0,779 |
+| kar 1 / 2 / 3 | 0,579 / 0,592 / 0,551 | 0,770 / 0,736 / 0,678 | 0,779 / 0,753 / 0,713 | 0,776 / 0,749 / 0,701 |
+| YA / kare, temiz | 0,231 | 0,062 | 0,291 | 0,181 |
+
+| Küme | YOLO11n hava | Melez, eşiksiz | Melez, 0,9 |
+|---|---|---|---|
+| Takip videoları (3/5): duyarlılık / IoU ≥ 0,5 / YA kare | 0,732 / 0,633 / 0,141 | 0,927 / 0,783 / 0,301 | 0,894 / 0,757 / 0,207 |
+| FBD kuş videoları: drone YA | 0 / dk | 38,2 / dk | 7,3 / dk |
+| DUT test: duyarlılık / YA görüntü | 0,904 / 0,044 | 0,910 / 0,553 | 0,910 / 0,259 |
+| Mendeley: duyarlılık / kuşa drone | 0,961 / %0,6 | 0,998 / %14,7 | 0,992 / %2,9 |
+
+Bizim nihai sistem (aynı model ve ayar): takip videoları 0,834 / 0,703 / 0,160, FBD 38,2 / dk, Mendeley kuşa drone %14,1.
+
+Gözlemler:
+
+- Gece, yağmur ve karda melez ≈ YOLO11n (+0,00–0,03): bu koşullarda bizim sistemin bulup YOLO11n'nin kaçırdığı drone az.
+  Kazanç temiz, sis, bina / ağaç önü ve sabit kameralı takip videolarında.
+- Eşik (0,9) bina / ağaç önündeki kazancın bir kısmını geri veriyor (karmaşık 0,896 → 0,824) ama kuş videolarındaki
+  yanlış alarmı 5 kat azaltıyor (38,2 → 7,3 / dk).
+- Melez yanlış alarmı yine YOLO11n'den yüksek (temiz 0,18 / 0,06 kare başına).
+
+### Hız (640×480, `scripts/bench_pipeline.py --hybrid`)
+
+| | Bizim | YOLO11n | Melez |
+|---|---|---|---|
+| CPU (4 iş parçacığı) | 84 ms | 132 ms | 216 ms (4,6 FPS) |
+| YOLO11n GPU'da (RTX 4060) | 84 ms | 38 ms | 123 ms (8,2 FPS) |
+
+Bu ölçümler bilgisayar önceki ölçümlerden ~4 kat yavaş çalışırken alındı (bizim sistem normalde 46 FPS ≈ 22 ms;
+aynı oturumda melezsiz ölçüm de 12 FPS verdi); oranlar anlamlı: melez CPU'da bizim sistemin ~2,6, GPU'lu YOLO11n'yle
+~1,5 katı süre. YOLO11n PyTorch ile çalışıyor (ONNX değil); iki model aynı iş parçacığında art arda.
+
+Hata ve düzeltme: Ultralytics içe aktarılırken `cv2.setNumThreads(0)` çağırıyor; melez modda bizim hattın OpenCV
+iş parçacıkları kapanıyor, CNN süresi 31 → 88 ms çıkıyordu. `YoloDetector` artık eski değeri geri yüklüyor.
+
+Karar: ana sistem bizimki (düşük donanım, 0,59 MB, CPU'da hızlı); melez isteğe bağlı (`gcs.py --hybrid`,
+`ours_only_min` 0,9) ve GPU'lu bir yer istasyonu için. Yer kontrol istasyonunda her tespitin kaynağı (bizim sistem /
+YOLO11n / ikisi de) hedef panelinde gösterilir.
+
 ## CNN kalibrasyonu: "ne kadar emin?" (`scripts/calibration.py`)
 
 CNN her aday için üç olasılık verir (drone / kuş / arka plan, toplam 1). Soru: "%90 drone" dediği kırpıntıların
@@ -763,8 +833,7 @@ algılanması ve sistemin tepkisi gösterilebilir (gerçek hava olmadığı beli
 ## Açık konular
 
 - Hareket koşulunda kamera hareketi telafisi (hareketli kamerada kalan alarmlar için).
-- Melez kullanım denenebilir: klasik aday üretici + YOLO yerine hafif CNN değil, YOLO'nun kaçırdığı hareketli küçük hedefler için
-  aday üreticinin ek kanal olarak kullanılması.
+- Melezde bizim sistemin tek başına bulduğu tespitlerin yanlış alarmını hareket yönü / iz tutarlılığıyla azaltmak.
 - Kuş duyarlılığını artırmak (kaynak dengeli doğrulama, daha fazla gökyüzü kuşu).
 - Hareket kotasının getirdiği yanlış alarmı (sallanan ağaç, kuş) azaltmak: hareket yönü / tutarlılığı, kuş sınıfı eğitimi.
 - Gece: termal kamera ve termal veriyle (ör. Anti-UAV) eğitim; görünür ışıkta gerçek gece videosu için gece eşiğini

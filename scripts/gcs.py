@@ -56,6 +56,7 @@ SIM_CHOICES = {"Yok": None, "Sis (orta)": ("sis", 2), "Sis (yoğun)": ("sis", 3)
                "Gece (orta)": ("gece", 2), "Gece (yoğun)": ("gece", 3),
                "Yağmur (orta)": ("yagmur", 2), "Yağmur (yoğun)": ("yagmur", 3),
                "Kar (orta)": ("kar", 2), "Kar (yoğun)": ("kar", 3)}
+SRC_NAMES = {"bizim": "bizim sistem", "yolo": "YOLO11n", "ikisi": "ikisi de"}
 VIS_FIX = {"gece": "yalnız bilgi", "sis": "yalnız bilgi", "yagis": "zamansal minimum"}  # bkz. configs/default.yaml enhance
 VIS_ASCII = {"gece": "GECE", "sis": "SIS", "yagis": "YAGMUR/KAR"}
 SHOW_LOST_AFTER = 3  # tek tük kaçırılan kareler etiketi oynatmasın
@@ -94,6 +95,10 @@ class GCS:
         self.enh_cfg = dict(cfg.get("enhance", {}))
         self.last_cond = "normal"
         self.sim = None  # yapay hava (sunum / test için)
+        self.yolo = None  # melez mod: bizim sistem + YOLO11n (src/drone/hybrid.py)
+        if args.hybrid:
+            from drone.hybrid import YoloDetector
+            self.yolo = YoloDetector(args.hybrid)
         classes = self.det.clf.classes
         self.bird_idx = classes.index("bird") if "bird" in classes else None
         self.tf, self.tracker = TemporalFilter(5, 3), Tracker(kalman=not args.no_kalman)
@@ -211,7 +216,7 @@ class GCS:
         self.target_img = tk.Label(row, bg="black", image=self._blank, bd=0)
         self.target_img.pack(side="left")
         self.target_txt = tk.Label(row, text="hedef yok", bg=C["panel"], fg=C["text"], justify="left",
-                                   anchor="nw", font=("Consolas", 9), width=36, height=11)
+                                   anchor="nw", font=("Consolas", 9), width=36, height=12)
         self.target_txt.pack(side="left", fill="both", expand=True, padx=(10, 0))
 
         s = section("İZLER")
@@ -231,7 +236,7 @@ class GCS:
         grid = tk.Frame(s, bg=C["panel"])
         grid.pack(fill="x", padx=10, pady=(0, 8))
         self.sys = {}
-        for i, k in enumerate(("Kaynak", "Çözünürlük", "Hız", "Görüş", "Aday / kare", "Aday aşaması",
+        for i, k in enumerate(("Kaynak", "Mod", "Çözünürlük", "Hız", "Görüş", "Aday / kare", "Aday aşaması",
                                "Kırpma + CNN", "Kayıt")):
             tk.Label(grid, text=k, bg=C["panel"], fg=C["muted"], anchor="w").grid(row=i, column=0, sticky="w")
             v = tk.Label(grid, text="-", bg=C["panel"], fg=C["text"], anchor="w", font=("Consolas", 10))
@@ -438,8 +443,21 @@ class GCS:
         t0 = time.perf_counter()
         dets, probs, boxes = self.det(frame, self.tracker.hints() if self.args.hints else None)
         det_probs = {tuple(d.box): d.probs for d in dets}  # izlere üç sınıf olasılığını taşımak için
+        det_src = {}
+        if self.yolo is not None:  # melez: iki sistemin tespitleri birleştirilir
+            from drone.evaluate import is_hit
+            from drone.hybrid import fuse
+            fused = fuse([(d.box, d.prob) for d in dets], self.yolo(frame), self.args.ours_only_min)
+            for fb, _, src in fused:
+                det_src[tuple(fb)] = src
+                if src == "ikisi":  # kutu YOLO'nun; olasılıklar eşleşen bizim tespitten
+                    m = next((d for d in dets if is_hit(fb, [d.box])), None)
+                    if m is not None:
+                        det_probs[tuple(fb)] = m.probs
+            raw = [(b, sc) for b, sc, _ in fused]
+        else:
+            raw = [(d.box, d.prob) for d in dets]
         self.times.append(time.perf_counter() - t0)
-        raw = [(d.box, d.prob) for d in dets]
         conf_set = {tuple(b) for b, _ in self.tf(raw)}
         self.frame_idx += 1
         t = self.frame_idx / self.source.fps
@@ -447,6 +465,8 @@ class GCS:
         for tr in self.tracker.tracks:
             if tr.misses == 0 and tuple(tr.box) in det_probs:
                 tr.class_probs = det_probs[tuple(tr.box)]
+            if tr.misses == 0:
+                tr.det_source = det_src.get(tuple(tr.box), "bizim")
         for kind, tr in events:
             if kind == "onay":
                 cx, cy = center(tr.box)
@@ -589,6 +609,8 @@ class GCS:
             names = {"drone": "drone", "bird": "kuş", "background": "arka plan"}
             lines.append(" · ".join(f"{names.get(c, c)} %{100 * v:.0f}" for c, v in zip(self.det.clf.classes, cal)))
             lines.append("(kalibre olasılık)")
+        if self.yolo is not None:
+            lines.append(f"kaynak  {SRC_NAMES.get(getattr(tr, 'det_source', 'bizim'), 'bizim')}")
         lines += [f"ham     {tr.prob:.2f} (en yüksek {tr.max_prob:.2f})",
                  f"boyut   {w:.0f} x {h:.0f} px",
                  f"konum   {cx:.0f}, {cy:.0f} px"]
@@ -630,6 +652,7 @@ class GCS:
         self.sys["Aday aşaması"].configure(text=f"{1000 * tm.get('aday', 0):.1f} ms")
         self.sys["Kırpma + CNN"].configure(text=f"{1000 * (tm.get('kırpma', 0) + tm.get('cnn', 0)):.1f} ms")
         self.sys["Kayıt"].configure(text=self.writer[2] if self.writer else "kapalı")
+        self.sys["Mod"].configure(text="melez: bizim + YOLO11n" if self.yolo is not None else "bizim sistem")
         gen = self.det.gen
         cond = gen.condition if gen.vis is not None else "normal"
         auto = gen.vis is not None and gen.vis.cfg.get("mode") == "auto"
@@ -686,6 +709,11 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--width", type=int, help="video alanı genişliği (px); verilmezse ekrana göre seçilir")
     ap.add_argument("--no-kalman", action="store_true", help="iz takibinde Kalman filtresini kapat")
+    ap.add_argument("--hybrid", nargs="?", const=str(ROOT / "runs" / "yolo" / "yolo11n_hava" / "weights" / "best.pt"),
+                    help="melez mod: YOLO11n ağırlıkları da çalışır, tespitler birleştirilir (varsayılan: kötü hava "
+                         "eğitimli YOLO11n). Ultralytics gerekir")
+    ap.add_argument("--ours-only-min", type=float, default=0.9,
+                    help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı (ayar videolarında seçildi)")
     ap.add_argument("--hints", action="store_true",
                     help="takip destekli aday: onaylı izin tahmini konumu CNN'e ek aday olarak verilir (deneysel)")
     ap.add_argument("--hfov", type=float, help="kameranın yatay görüş açısı (derece); verilirse az/el gösterilir")

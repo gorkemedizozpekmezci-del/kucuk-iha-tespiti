@@ -65,6 +65,29 @@ class Ours:
         return [(d.box, d.prob) for d in dets], cands
 
 
+class Hybrid:
+    """Melez: bizim sistem + YOLO11n, tespitler src/drone/hybrid.py:fuse ile birleştirilir."""
+
+    def __init__(self, args):
+        from drone.hybrid import YoloDetector
+        self.ours = Ours(args)
+        self.yolo = YoloDetector(args.weights, device=args.device)
+        self.ours_only_min = args.ours_only_min
+        self.name = (f"melez ({self.ours.name} + YOLO11n {Path(args.weights).parent.parent.name}"
+                     + (f", yalnız bizim tespitte olasılık ≥ {args.ours_only_min}" if args.ours_only_min else "") + ")")
+
+    def reset(self):
+        self.ours.reset()
+
+    def condition(self):
+        return self.ours.condition()
+
+    def __call__(self, frame):
+        from drone.hybrid import fuse
+        dets, cands = self.ours(frame)
+        return [(b, sc) for b, sc, _ in fuse(dets, self.yolo(frame), self.ours_only_min)], cands
+
+
 class Yolo:
     def __init__(self, args):
         from ultralytics import YOLO
@@ -112,11 +135,13 @@ def run_condition(system, frames_by_video, kind, sev, seed):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--system", choices=["ours", "yolo"], default="ours")
+    ap.add_argument("--system", choices=["ours", "yolo", "hybrid"], default="ours")
     ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
     ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--set", action="append", help="aday ayarı üzerine yaz: bolum.anahtar=deger")
+    ap.add_argument("--ours-only-min", type=float, default=None,
+                    help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı")
     ap.add_argument("--night-threshold", type=float, default=None, help="gece algılanınca CNN eşiği")
     ap.add_argument("--enhance", default="", help="auto | gece | sis | yagis | off (boş = ayar dosyasındaki gibi)")
     ap.add_argument("--motion-min", type=float, default=0.75)
@@ -143,14 +168,14 @@ def main():
         frames[v] = items
     print(f"{sum(len(x) for x in frames.values())} kare", flush=True)
 
-    system = Ours(args) if args.system == "ours" else Yolo(args)
+    system = {"ours": Ours, "yolo": Yolo, "hybrid": Hybrid}[args.system](args)
     results = []
     for kind in args.kinds.split(","):
         for sev in ([0] if kind == "temiz" else [int(s) for s in args.severities.split(",")]):
             t0 = time.time()
             m = run_condition(system, frames, kind, sev, args.seed)
             row = {"kosul": kind, "siddet": sev, "kare": m["frames"], "drone": m["n"],
-                   "aday_yakalama": m["cand"] / m["n"] if args.system == "ours" else None,
+                   "aday_yakalama": m["cand"] / m["n"] if args.system != "yolo" else None,
                    "duyarlilik": m["hit"] / m["n"],
                    "sade": m["sade_hit"] / m["sade_n"] if m["sade_n"] else None,
                    "karmasik": m["karmasik_hit"] / m["karmasik_n"] if m["karmasik_n"] else None,

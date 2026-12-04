@@ -82,6 +82,23 @@ class YoloSystem:
         return out
 
 
+class HybridSystem:
+    """Melez: bizim sistem + YOLO11n (src/drone/hybrid.py:fuse)."""
+
+    def __init__(self, ours, weights, conf, device, ours_only_min=None):
+        from drone.hybrid import YoloDetector
+        self.ours, self.yolo, self.ours_only_min = ours, YoloDetector(weights, conf, device), ours_only_min
+        self.name = (f"melez ({ours.name} + YOLO {Path(weights).parent.parent.name}, conf {conf}"
+                     + (f", yalnız bizim tespitte olasılık ≥ {ours_only_min}" if ours_only_min else "") + ")")
+
+    def reset(self):
+        self.ours.reset()
+
+    def __call__(self, frame):
+        from drone.hybrid import fuse
+        return [(b, s) for b, s, _ in fuse(self.ours(frame), self.yolo(frame), self.ours_only_min)]
+
+
 class Temporal:
     """Herhangi bir sistemi zamansal doğrulama ile sar (yalnız videolarda anlamlı)."""
 
@@ -209,7 +226,7 @@ def eval_mendeley(system):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--system", choices=["ours", "yolo"], required=True)
+    ap.add_argument("--system", choices=["ours", "yolo", "hybrid"], required=True)
     ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
     ap.add_argument("--backend", default="opencv")
     ap.add_argument("--threshold", type=float, default=0.5, help="bizim sistem: drone olasılık eşiği")
@@ -224,16 +241,20 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="dut: en fazla bu kadar görüntü")
     ap.add_argument("--max-videos", type=int, default=0, help="fbd: en fazla bu kadar video")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--ours-only-min", type=float, default=None,
+                    help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı")
     ap.add_argument("--set", action="append", default=[], help="bizim sistem: aday ayarı üzerine yaz, bolum.anahtar=deger")
     ap.add_argument("--temporal", default="", help="zamansal doğrulama k/n, ör. 3/5 (yalnız video kümelerine uygulanır)")
     ap.add_argument("--trk-videos", default="video03,video05,video13,video16,video19,video20")
     ap.add_argument("--trk-max-frames", type=int, default=400)
     args = ap.parse_args()
 
-    if args.system == "ours":
+    if args.system in ("ours", "hybrid"):
         system = OursSystem(args.run, args.backend, args.threshold, args.threads,
                             None if args.merge_pad < 0 else args.merge_pad,
                             None if args.motion_min < 0 else args.motion_min, args.set)
+        if args.system == "hybrid":
+            system = HybridSystem(system, args.weights, args.conf, args.device, args.ours_only_min)
     else:
         system = YoloSystem(args.weights, args.conf, args.device)
     video_system = system
@@ -274,7 +295,7 @@ def main():
 
     out = ROOT / "outputs" / "e2e"
     out.mkdir(parents=True, exist_ok=True)
-    tag = args.tag or ("ours" if args.system == "ours" else "yolo")
+    tag = args.tag or args.system
     (out / f"{tag}.md").write_text("\n".join(lines), encoding="utf-8")
     (out / f"{tag}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print("\n".join(lines))
