@@ -554,6 +554,11 @@ hız (piksel / sn), yön (0° = yukarı, saat yönünde) ve 1 sn'lik tahmini rot
 - Varsayılan model depoda: `models/cnn3mb/` (`best.pt` 0,6 MB, `model.onnx`); veri seti indirmeden demo çalışır.
   YOLO11n ağırlıkları eklenmedi (Ultralytics AGPL-3.0); eğitim komutu README'de.
 - Grafikler `scripts/make_figures.py` ile `outputs/figures/`, README'de kullanılanların kopyası `docs/figures/`.
+- Regresyon denetimi (melez mod eklendikten sonra, 4 Aralık): sentetik test, H2 aday üretimi, H3 iki CNN, H4 uçtan uca
+  (`ours_merge`, `ours_merge_m075_t35`), kötü hava başlangıç / nihai / YOLO11n hava ve iz takibi yeniden çalıştırıldı.
+  Hepsi kayıtlı sonuçlarla birebir aynı; tek fark nihai kötü hava ölçümünde kar / yağmurda ±0,001 (1.100 karede 1
+  kare). Aynı kod iki kez çalıştırıldığında da kar-1 0,580 / 0,579 verdi: kaynak kod değişikliği değil, çok iş
+  parçacıklı işlemdeki küçük belirsizlik.
 
 ## Bina ve ağaç önündeki drone'lar: hareket kotası
 
@@ -687,6 +692,10 @@ Sistemler: bizim = `models/cnn3mb_tumhava` + `configs/tum_hava.yaml` (uyarlama, 
 
 Bizim nihai sistem (aynı model ve ayar): takip videoları 0,834 / 0,703 / 0,160, FBD 38,2 / dk, Mendeley kuşa drone %14,1.
 
+Not: bu bölümdeki bizim sistem ve melez sayıları boyuta duyarlı birleştirmeden önce ölçüldü; güncel değerler
+"Düşük kaliteli kamera ve zayıf donanım" bölümünde (bizim sistem temizde 0,821 → 0,901, siste ve takip videolarında da
+yükseldi; melez neredeyse aynı).
+
 Gözlemler:
 
 - Gece, yağmur ve karda melez ≈ YOLO11n (+0,00–0,03): bu koşullarda bizim sistemin bulup YOLO11n'nin kaçırdığı drone az.
@@ -699,18 +708,19 @@ Gözlemler:
 
 | | Bizim | YOLO11n | Melez |
 |---|---|---|---|
-| CPU (4 iş parçacığı) | 84 ms | 132 ms | 216 ms (4,6 FPS) |
-| YOLO11n GPU'da (RTX 4060) | 84 ms | 38 ms | 123 ms (8,2 FPS) |
+| CPU (4 iş parçacığı) | 22 ms (45 FPS) | 24 ms | 47 ms (21,5 FPS) |
+| YOLO11n GPU'da (RTX 4060) | 20 ms (51 FPS) | 11 ms | 31 ms (32,4 FPS) |
 
-Bu ölçümler bilgisayar önceki ölçümlerden ~4 kat yavaş çalışırken alındı (bizim sistem normalde 46 FPS ≈ 22 ms;
-aynı oturumda melezsiz ölçüm de 12 FPS verdi); oranlar anlamlı: melez CPU'da bizim sistemin ~2,6, GPU'lu YOLO11n'yle
-~1,5 katı süre. YOLO11n PyTorch ile çalışıyor (ONNX değil); iki model aynı iş parçacığında art arda.
+YOLO11n PyTorch ile çalışıyor (ONNX değil); iki model aynı iş parçacığında art arda. Melez CPU'da bizim sistemin ~2,1,
+GPU'lu YOLO11n'yle ~1,6 katı süre alıyor; yalnız CPU'da da 15 FPS hedefini geçiyor.
+İlk ölçüm bilgisayar ~4 kat yavaş çalışırken alınmıştı (melezsiz ölçüm de 12 FPS veriyordu); makine normale dönünce
+yeniden ölçüldü (yukarıdaki değerler).
 
 Hata ve düzeltme: Ultralytics içe aktarılırken `cv2.setNumThreads(0)` çağırıyor; melez modda bizim hattın OpenCV
-iş parçacıkları kapanıyor, CNN süresi 31 → 88 ms çıkıyordu. `YoloDetector` artık eski değeri geri yüklüyor.
+iş parçacıkları kapanıyor, CNN süresi ~3 kat uzuyordu (yavaş oturumda 31 → 88 ms). `YoloDetector` artık eski değeri geri yüklüyor.
 
 Karar: ana sistem bizimki (düşük donanım, 0,59 MB, CPU'da hızlı); melez isteğe bağlı (`gcs.py --hybrid`,
-`ours_only_min` 0,9) ve GPU'lu bir yer istasyonu için. Yer kontrol istasyonunda her tespitin kaynağı (bizim sistem /
+`ours_only_min` 0,9) ve ekran kartlı ya da güçlü işlemcili bir yer istasyonu için. Yer kontrol istasyonunda her tespitin kaynağı (bizim sistem /
 YOLO11n / ikisi de) hedef panelinde gösterilir.
 
 ## CNN kalibrasyonu: "ne kadar emin?" (`scripts/calibration.py`)
@@ -830,6 +840,139 @@ belirtilmemiş). İndirilmedi.
 Yer kontrol istasyonunda "Yapay hava (test)" ile açık bir videoya canlı kar / yağmur / sis / gece eklenip görüş koşulunun
 algılanması ve sistemin tepkisi gösterilebilir (gerçek hava olmadığı belirtilmeli).
 
+## Düşük kaliteli kamera ve zayıf donanım (hocanın sorusu üzerine)
+
+Soru: sistem güvenlik kamerası, bilgisayar kamerası ve düşük donanımlı bir bilgisayarla da çalışır mı? Elimizdeki
+videolar iyi kameralarla 720p / 1080p çekildi; ucuz kameraların tipik bozulmaları aynı videolara yapay olarak eklendi
+(`src/drone/camera.py`, kötü hava testiyle aynı yaklaşım: DUT takip test videoları, 6 video, 1100 kare, tohumlu).
+
+### Yöntem
+
+| Bozulma | Şiddet 1 / 2 / 3 | Neyi benzetiyor |
+|---|---|---|
+| JPEG sıkıştırma | kalite 40 / 20 / 10 | güvenlik kamerası akışındaki blok bozulması (H.264'ün kareler arası etkisi benzetilmez) |
+| Düşük çözünürlük | 480p / 360p / 240p (INTER_AREA ile küçültme) | ucuz algılayıcı, güvenlik kamerasının alt akışı |
+| Hareket bulanıklığı | 7 / 13 / 21 px (1920 px genişliğe göre, video boyunca sabit rastgele yön) | uzun pozlama, titreşim |
+| Algılayıcı gürültüsü | Gauss, std 4 / 8 / 14 gri düzey | ucuz algılayıcı |
+| Düşük kare hızı | her 2. / 3. / 5. kare (12,5 / 8,3 / 5 kare/sn) | ağ kamerası, yavaş bilgisayar |
+
+Profiller birkaç bozulmayı birlikte uygular: **web kamerası** = 720p, JPEG 60, bulanıklık 5 px, gürültü 3, tam kare hızı;
+**güvenlik kamerası** = 360p alt akış, JPEG 20, bulanıklık 7 px, gürültü 6, 12,5 kare/sn. Sıra gerçek kameradaki gibi:
+bulanıklık → çözünürlük → gürültü → sıkıştırma. Küçük kare sisteme kendi boyutunda verilir (gerçek düşük çözünürlüklü
+kamerada olduğu gibi); değerlendirme tespit kutularını ilk boyuta ölçekleyip etiketle karşılaştırır. Düşük kare hızında
+yalnız tutulan kareler işlenir ve değerlendirilir. Yer kontrol istasyonunda "Yapay hava / kamera (test)" menüsünde "Web
+kamerası" ve "Güvenlik kamerası" seçenekleri aynı benzetimi canlı uygular.
+
+### Bulunan hata: büyük yanlış kutu küçük drone'u yutuyor
+
+İlk ölçümde 360p'de bizim sistemin duyarlılığı 0,696'ya düştü; aday aşaması drone'ların %96'sını yakaladığı hâlde.
+Kare kare izlemede (video13) sebep görüldü: drone'un yakınında bir bina / bulut parçası da CNN'den 0,55–0,81 drone
+olasılığı alıyor (141×148 px), birleştirme (`merge_detections`, %50 pay) iki kutuyu 200×206 px'lik tek kutuya
+çeviriyor ve bu kutu 20×10 px'lik drone'la eşleşmiyor. Aynı şey tam çözünürlükte de (özellikle siste) oluyormuş.
+
+Düzeltme, **boyuta duyarlı birleştirme** (`merge.max_area_ratio: 16`, `configs/tum_hava.yaml`): alanları 16 kattan çok
+farklı iki tespit birleşmez. İstisna: küçük kutu büyüğün içindeyse ve kısa kenarı işleme ölçeğinde en az 24 px ise (CNN
+kırpıntısının alt sınırı) birleşir; yakın çekim drone'un pervanesi / gövde parçası böyle. Bu istisna olmadan Mendeley'deki
+yakın çekim drone'lar parçalara ayrılıyordu; istisna küçük hedefler için de açılınca siste uzak drone yeniden yutuldu
+(orta sis 0,915 → 0,770), bu yüzden alt sınır var.
+
+Denenip bırakılan: dar kareyi 960×540'a büyütmek (`preprocess.upscale`, tüm piksel ayarları 960 px genişlik için
+seçilmişti). Birleştirme düzeltmesinden sonra düşük çözünürlükte duyarlılığa katkısı yok (360p: büyütmeli 0,880,
+büyütmesiz 0,898; güvenlik kamerası 0,676 / 0,693), ama 360p'de kareyi 2,5 kat yavaş işliyor → kapalı (seçenek kodda
+duruyor). İlk denemede 640×640 Mendeley görüntülerini de 960×960'a büyütüp yakın çekim drone'ları alan sınırının
+dışına itiyordu (duyarlılık 0,880 → 0,763); büyütme, kare 960×540 kutusuna sığana kadar olacak şekilde sınırlandı.
+Yine denenip bırakılan: aday aşamasında `max_area`'yı kareyle ölçeklemek (360p'yi düzeltti, 240p'de birleştirme
+zinciri oluşturdu).
+
+### Düzeltmenin diğer sonuçlara etkisi
+
+`configs/tum_hava.yaml` değiştiği için tüm hava sistemiyle ölçülen her şey yeniden ölçüldü. `configs/default.yaml`'da
+sınır yok (raporun H1–H4 tabloları değişmez; sentetik test, H2 ve H4 yeniden çalıştırıldı, sonuçlar aynı).
+
+| Bizim sistem (tüm hava CNN + `configs/tum_hava.yaml`) | Önce | Sonra |
+|---|---|---|
+| Kötü hava testi, temiz: duyarlılık (bina / ağaç önü) / YA kare | 0,821 (0,770) / 0,231 | **0,901 (0,822)** / 0,266 |
+| Sis 1 / 2 / 3 | 0,819 / 0,734 / 0,850 | **0,909 / 0,915 / 0,892** |
+| Gece 1 / 2 / 3 | 0,785 / 0,626 / 0,180 | 0,792 / 0,627 / 0,180 |
+| Yağmur 1 / 2 / 3 | 0,606 / 0,590 / 0,566 | **0,657 / 0,641 / 0,623** |
+| Kar 1 / 2 / 3 | 0,579 / 0,592 / 0,551 | **0,635 / 0,648 / 0,605** |
+| Takip videoları (3/5): duyarlılık / IoU ≥ 0,5 / YA kare | 0,840 / 0,708 / 0,175 | **0,884 / 0,746** / 0,197 |
+| FBD kuş videoları: drone YA | 36,6 / dk | 36,9 / dk |
+| DUT test: duyarlılık / YA görüntü | 0,554 / 0,472 | 0,568 / 0,546 |
+| Mendeley: duyarlılık / kuşa drone | 0,880 / %14,1 | 0,882 / %13,5 |
+
+("Önce" sütunu aynı kodla yeniden ölçüldü; takip videolarında eski kayıt 0,834 / 0,703 / 0,160, FBD 38,2 / dk idi, fark
+çok iş parçacıklı işlemenin küçük belirsizliği.)
+
+Mendeley'de görüntü başına yanlış alarm 0,82'den 3,57'ye çıkıyor ama önceki sayı yanıltıcıydı: sınırsız birleştirme
+yakın çekim drone ile çevresindeki her şeyi zincirleme tek kutuda topluyordu (ör. 320×80 px'lik drone için 640×552 px'lik
+kutu: tek "tespit", hem drone'u hem arka planı kapsıyor). Şimdi parçalar ayrı sayılıyor.
+
+Melez (0,9) neredeyse aynı: temiz 0,921 (YA 0,181 → 0,162), sis 0,921 / 0,886 / 0,865 → 0,926 / 0,918 / 0,879, gece /
+yağmur / kar ±0,002, takip videoları 0,894 / 0,757 / 0,209, FBD 7,3 / dk, DUT 0,910 (YA 0,259 → 0,281), Mendeley 0,992
+(kuşa drone %2,9 → %1,3).
+
+### Kamera sonuçları (duyarlılık; DUT takip test videoları, zamansal doğrulama yok)
+
+![Düşük kaliteli kamerada duyarlılık](figures/kamera.png)
+
+| Koşul | Bizim (tüm hava) | YOLO11n (kötü hava eğitimli) | Melez (0,9) |
+|---|---|---|---|
+| Temiz (1080p / 720p) | 0,901 | 0,844 | **0,921** |
+| JPEG kalite 40 / 20 / 10 | 0,875 / 0,857 / 0,707 | 0,822 / 0,799 / 0,732 | **0,910 / 0,885 / 0,772** |
+| Çözünürlük 480p / 360p / 240p | 0,895 / 0,898 / 0,873 | 0,862 / 0,865 / 0,796 | **0,938 / 0,942 / 0,897** |
+| Hareket bulanıklığı 7 / 13 / 21 px | 0,889 / **0,855 / 0,755** | 0,831 / 0,720 / 0,615 | **0,927** / 0,852 / 0,726 |
+| Gürültü std 4 / 8 / 14 | 0,913 / 0,890 / 0,865 | 0,834 / 0,810 / 0,765 | **0,935 / 0,915 / 0,891** |
+| Kare hızı 12,5 / 8,3 / 5 | 0,880 / 0,854 / **0,768** | 0,824 / 0,802 / 0,691 | **0,887 / 0,862** / 0,736 |
+| Web kamerası profili | 0,880 | 0,830 | **0,921** |
+| Güvenlik kamerası profili | 0,693 | 0,707 | **0,742** |
+| YA / kare: temiz, gürültü 14, güvenlik kamerası | 0,27 / 0,57 / 0,45 | 0,06 / 0,01 / 0,02 | 0,16 / 0,23 / 0,20 |
+
+![Bozulmaların bir drone üzerindeki görünümü (video13, 192×120 px'lik kesit)](figures/kamera_ornek.png)
+
+Gözlemler:
+
+- Web kamerası kalitesi sorun değil: üç sistem de temiz videoya yakın (bizim 0,901 → 0,880).
+- Çözünürlük 240p'ye kadar bizim sistemde neredeyse etkisiz (0,873): drone birkaç piksele inse de kare farkı ve top-hat
+  onu buluyor. YOLO11n 240p'de 0,796'ya düşüyor.
+- Bizim sistem bulanıklığa ve gürültüye YOLO11n'den dayanıklı (21 px bulanıklık: 0,755 / 0,615; gürültü 14: 0,865 /
+  0,765). Bedeli yanlış alarm: gürültü 14'te kare başına 0,57 (temizde 0,27).
+- En zor koşullar yoğun JPEG (kalite 10: 0,707) ve güvenlik kamerası profili (0,693): bloklanma drone'u da arka planı da
+  8×8 bloklara çeviriyor. Burada YOLO11n biraz önde, melez en iyi (0,742).
+- Düşük kare hızı (5 kare/sn) iki sistemi de düşürüyor (0,768 / 0,691): kare farkında drone daha çok yer değiştiriyor ve
+  hareket oranı / hareket kotası daha az işe yarıyor.
+- Güvenlik kamerası profilinde görüş modülü karelerin %48'inde yanlışlıkla "yağış" algılıyor (gürültü + bloklanma
+  tanecik gibi görünüyor; temiz videolarda %12). Uyarlama kapatılınca duyarlılık neredeyse aynı (0,700), yanlış alarm
+  daha yüksek (0,56): yanlış algı zarar vermiyor ama görüş göstergesi bu kamerada güvenilir değil.
+
+### Zayıf donanım: hız (`scripts/bench_pipeline.py`, OpenCV DNN, video13 + video04, 300 kare)
+
+İşlemci: Intel Core i7-13620H (dizüstü). "1 iş parçacığı" zayıf bir bilgisayarın / tek çekirdeğin yaklaşık karşılığı
+(Raspberry Pi gibi ARM kartlarda ölçülmedi; tek çekirdek hızı bundan birkaç kat düşük olabilir).
+
+| Giriş (tüm hava ayarı) | İşlenen boyut | 4 iş parçacığı | 1 iş parçacığı |
+|---|---|---|---|
+| 426×240 | 426×240 | 11,0 ms (91 FPS) | 21,6 ms (46 FPS) |
+| 640×360 (güvenlik kamerası alt akışı) | 640×360 | 14,2 ms (71 FPS) | 25,7 ms (39 FPS) |
+| 640×480 (web kamerası) | 640×480 | 19,2 ms (52 FPS) | 30,1 ms (33 FPS) |
+| 1280×720 ve üstü | 960×540 | 49,6 ms (20 FPS) | 63,3 ms (16 FPS) |
+| 1280×720, `--set preprocess.resize_width=640` | 640×360 | 16,2 ms (62 FPS) | 26,8 ms (37 FPS) |
+
+(Karşılaştırma: `configs/default.yaml` 640×480'de 20,0 ms / 30,9 ms, 1280×720'de 64,3 ms / 78,0 ms. Büyütme açıkken
+640×360 girişte 47,8 ms / 60,6 ms idi.)
+
+- Düşük çözünürlüklü kameralar hız açısından en kolay durum: kare küçük olduğu için tek iş parçacığında bile 33–46 FPS.
+- Zor olan yüksek çözünürlüklü kaynak: 720p / 1080p kare 960×540'ta işleniyor ve aday aşaması (piramitte top-hat, kare
+  farkı, gökyüzü maskesi) kare başına ~41–45 ms sürüyor. CNN süresi aday sayısına bağlı, boyuta değil (~5 / 16 ms).
+- Zayıf donanım için hızlı ayar: `preprocess.resize_width: 640`. 720p kaynakta tek iş parçacığında 16 → 37 FPS;
+  bedeli duyarlılık: temiz 0,901 → 0,883, web kamerası 0,880 → 0,825 (piksel ayarları 960 için seçildi, küçük
+  drone 640'ta birkaç piksele iniyor).
+- Melez mod zayıf donanıma uygun değil (CPU'da 640×480'de 21 FPS, iki model).
+
+Sınırlar: bozulmalar yapay; gerçek bir güvenlik kamerası ya da web kamerasıyla çekilmiş etiketli drone videosunda
+ölçülmedi. JPEG, H.264'ün yalnız kare içi bloklanmasına yaklaşıyor (kareler arası tahmin hataları, hareketli bölgede
+bulanıklaşma benzetilmedi). Kamera hızı ve donanım sonuçları tek bir dizüstü bilgisayarda.
+
 ## Açık konular
 
 - Hareket koşulunda kamera hareketi telafisi (hareketli kamerada kalan alarmlar için).
@@ -839,3 +982,5 @@ algılanması ve sistemin tepkisi gösterilebilir (gerçek hava olmadığı beli
 - Gece: termal kamera ve termal veriyle (ör. Anti-UAV) eğitim; görünür ışıkta gerçek gece videosu için gece eşiğini
   gerçek gece verisinde ayarlamak.
 - Kötü hava: gerçek yağmur / kar / sis videosunda doğrulama; yağış algılamasını gökyüzü bölgesinde iyileştirmek.
+- Düşük kaliteli kamera: gerçek güvenlik / web kamerası videosunda doğrulama; görüş modülünün gürültü ve JPEG
+  bloklanmasını yağış sanmasını önlemek; piksel ayarlarını 640 px işleme genişliği için ayrıca seçmek (zayıf donanım).

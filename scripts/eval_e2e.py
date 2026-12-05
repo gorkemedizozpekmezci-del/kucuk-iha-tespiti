@@ -38,10 +38,11 @@ from make_mendeley_crops import MEND_DIR, read_yolo  # noqa: E402
 # ------------------------------------------------------------------ sistemler
 
 class OursSystem:
-    def __init__(self, run, backend, threshold, threads, merge_pad=0.5, motion_min=None, overrides=()):
+    def __init__(self, run, backend, threshold, threads, merge_pad=0.5, motion_min=None, overrides=(), config=None):
         from drone.detector import Detector
 
-        cfg = yaml.safe_load(open(ROOT / "configs" / "default.yaml", encoding="utf-8"))
+        config = Path(config) if config else ROOT / "configs" / "default.yaml"
+        cfg = yaml.safe_load(open(config, encoding="utf-8"))
         for it in overrides:  # ayar üzerine yaz: bolum.anahtar=deger
             key, val = it.split("=", 1)
             *path, last = key.split(".")
@@ -52,6 +53,7 @@ class OursSystem:
         self.det = Detector(cfg, run, backend, "cpu", threads, threshold, merge_pad, motion_min)
         extra = f", hareket oranı ≥ {motion_min}" if motion_min is not None else ""
         extra += "".join(f", {o}" for o in overrides)
+        extra += f", {config.name}" if config.name != "default.yaml" else ""
         self.name = f"bizim ({Path(run).name}, eşik {threshold}, birleştirme {merge_pad}{extra})"
 
     def reset(self):
@@ -243,6 +245,7 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--ours-only-min", type=float, default=None,
                     help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı")
+    ap.add_argument("--config", default="", help="bizim sistem: ayar dosyası (boş = configs/default.yaml)")
     ap.add_argument("--set", action="append", default=[], help="bizim sistem: aday ayarı üzerine yaz, bolum.anahtar=deger")
     ap.add_argument("--temporal", default="", help="zamansal doğrulama k/n, ör. 3/5 (yalnız video kümelerine uygulanır)")
     ap.add_argument("--trk-videos", default="video03,video05,video13,video16,video19,video20")
@@ -252,7 +255,7 @@ def main():
     if args.system in ("ours", "hybrid"):
         system = OursSystem(args.run, args.backend, args.threshold, args.threads,
                             None if args.merge_pad < 0 else args.merge_pad,
-                            None if args.motion_min < 0 else args.motion_min, args.set)
+                            None if args.motion_min < 0 else args.motion_min, args.set, args.config)
         if args.system == "hybrid":
             system = HybridSystem(system, args.weights, args.conf, args.device, args.ours_only_min)
     else:

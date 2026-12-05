@@ -118,7 +118,19 @@ class Classifier:
         return softmax(logits)
 
 
-def merge_detections(dets, pad=0.5):
+def _part_inside(a, b, min_side=0.0, frac=0.5):
+    """Küçük kutu büyüğün bir parçası mı: alanının en az `frac` kadarı büyük kutunun içinde ve kısa kenarı en az
+    `min_side` (kutular x, y, w, h). Kısa kenarı daha küçük kutu "küçük hedef" sayılır, parça sayılmaz."""
+    if a[2] * a[3] > b[2] * b[3]:
+        a, b = b, a
+    if min(a[2], a[3]) < min_side:
+        return False
+    iw = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    ih = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    return iw > 0 and ih > 0 and iw * ih >= frac * a[2] * a[3]
+
+
+def merge_detections(dets, pad=0.5, max_area_ratio=None, min_part=0.0):
     """Birbirine yakın drone tespitlerini tek kutuda birleştir.
 
     Büyük (yakın) bir drone'da aday üretici pervane, gövde gibi parçaları ayrı
@@ -126,6 +138,11 @@ def merge_detections(dets, pad=0.5):
     oranında genişletilir; genişletilmiş kutuları kesişen tespitler aynı gruba
     girer (birleşim-bul), grubun kutusu üyelerinin birleşimi, olasılığı en
     yükseğidir. Kutu düzeyinde morfolojik kapamaya benzer.
+
+    max_area_ratio: verilirse alanları bu orandan çok farklı iki kutu birleşmez. Yoksa drone'un yanındaki ya da
+    üstündeki büyük bir yanlış kutu (bulut, sis bölgesi, bina parçası) küçük drone'u yutar ve birleşik kutu drone'la
+    eşleşmez; düşük çözünürlüklü kamerada ve siste sık görüldü. İstisna: küçük kutu büyüğün içindeyse ve kısa kenarı
+    en az `min_part` ise (yakın drone'un pervanesi, gövde parçası) yine birleşir; daha küçüğü uzak drone olabilir.
     """
     n = len(dets)
     if n < 2:
@@ -147,6 +164,11 @@ def merge_detections(dets, pad=0.5):
         for j in range(i + 1, n):
             a, b = exp[i], exp[j]
             if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                if max_area_ratio is not None:
+                    ai = max(dets[i].box[2] * dets[i].box[3], 1)
+                    aj = max(dets[j].box[2] * dets[j].box[3], 1)
+                    if max(ai, aj) / min(ai, aj) > max_area_ratio and not _part_inside(dets[i].box, dets[j].box, min_part):
+                        continue
                 parent[find(i)] = find(j)
     groups = {}
     for i in range(n):
@@ -222,7 +244,12 @@ class Detector:
             if hb[2] > 0 and hb[3] > 0 and 0 <= hb[0] + hb[2] / 2 < W and 0 <= hb[1] + hb[3] / 2 < H                     and all(iou(hb, b) <= 0.3 for b in boxes):
                 boxes.append(hb)
                 srcs.append("iz")
-        crops = [crop_patch(frame, b, c["pad_ratio"], c["min_size"], c["out_size"])[0] for b in boxes]
+        src_img, cboxes = frame, boxes
+        if scale > 1:  # dar kare büyütülerek işlendi (preprocess.upscale): kırpıntılar da büyütülmüş kareden alınır,
+            # böylece min_size / bağlam eğitimdeki gibi 960 px genişliğe göre olur
+            src_img = cv2.resize(frame, (int(round(W * scale)), int(round(H * scale))), interpolation=cv2.INTER_LINEAR)
+            cboxes = [tuple(int(round(v * scale)) for v in b) for b in boxes]
+        crops = [crop_patch(src_img, b, c["pad_ratio"], c["min_size"], c["out_size"])[0] for b in cboxes]
         blob = to_blob(crops) if crops else np.zeros((0, 3, 64, 64), np.float32)
         t2 = time.perf_counter()
         probs = self.clf(blob)
@@ -236,7 +263,9 @@ class Detector:
         dets = [Detection(b, float(p[self.drone_idx]), src, tuple(float(v) for v in p))
                 for b, p, src in zip(boxes, probs, srcs) if p[self.drone_idx] >= thr]
         if self.merge_pad is not None:
-            dets = merge_detections(dets, self.merge_pad)
+            # parça alt sınırı: CNN kırpıntısının en küçük boyu, işleme ölçeğinde (ör. 960 px genişlikte 24 px)
+            dets = merge_detections(dets, self.merge_pad, self.cfg.get("merge", {}).get("max_area_ratio"),
+                                    min_part=c["min_size"] / scale)
         gray = self.gen.debug.get("gray")
         if self.motion_min is not None and dets and prev is not None and prev.shape == gray.shape:
             diff = cv2.absdiff(gray, prev)

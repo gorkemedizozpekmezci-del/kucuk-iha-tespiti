@@ -1,4 +1,5 @@
-"""Kötü hava dayanıklılık testi: DUT takip videolarına yapay sis / gece / yağmur / kar eklenir (src/drone/weather.py).
+"""Kötü hava ve kamera kalitesi dayanıklılık testi: DUT takip videolarına yapay sis / gece / yağmur / kar
+(src/drone/weather.py) ya da düşük kaliteli kamera bozulmaları (src/drone/camera.py) eklenir.
 
 Her koşul ve şiddet için aynı kareler, aynı yer gerçeği ve aynı tohumla ölçülür:
   aday yakalama : drone'a eşleşen en az bir aday kutusu var mı (klasik aşama)
@@ -10,6 +11,7 @@ Duyarlılık arka plana göre de ayrılır: sade (gökyüzü önünde) / karmaş
   python scripts/eval_weather.py --tag ours
   python scripts/eval_weather.py --config configs/weather.yaml --run models/cnn_hava --tag ours_hava
   python scripts/eval_weather.py --system yolo --tag yolo
+  python scripts/eval_weather.py --kinds kamera --tag ours_kamera     # temiz + 5 bozulma x 3 şiddet + 2 profil
 Çıktı: outputs/weather/<tag>.json ve .md
 """
 import argparse
@@ -27,6 +29,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from drone.datasets import dut_tracking  # noqa: E402
 from drone.evaluate import background_clutter, background_tag, is_hit  # noqa: E402
 from drone.temporal import TemporalFilter  # noqa: E402
+from drone.camera import KINDS as CAM_KINDS, PROFILES as CAM_PROFILES, CameraSim  # noqa: E402
 from drone.weather import KINDS, WeatherSim  # noqa: E402
 
 OUT = ROOT / "outputs" / "weather"
@@ -105,6 +108,18 @@ class Yolo:
         return out, None
 
 
+def make_sim(kind, sev, seed):
+    if kind == "temiz":
+        return None
+    if kind in KINDS:
+        return WeatherSim(kind, sev, seed=seed)
+    return CameraSim(kind, sev, seed=seed)
+
+
+def sim_keep(sim, i):
+    return sim.keep(i) if hasattr(sim, "keep") else True
+
+
 def run_condition(system, frames_by_video, kind, sev, seed):
     """frames_by_video: {video: [(kare yolu, gts, etiketler)]}"""
     m = {"n": 0, "cand": 0, "hit": 0, "fp": 0, "frames": 0,
@@ -112,11 +127,18 @@ def run_condition(system, frames_by_video, kind, sev, seed):
     for vi, (video, items) in enumerate(frames_by_video.items()):
         system.reset()
         tf = TemporalFilter(5, 3)
-        sim = WeatherSim(kind, sev, seed=seed + vi) if kind != "temiz" else None
-        for path, gts, tags in items:
+        sim = make_sim(kind, sev, seed + vi)
+        for i, (path, gts, tags) in enumerate(items):
+            if sim is not None and not sim_keep(sim, i):  # düşük kare hızı: atlanan kare hiç görülmez
+                continue
             frame = cv2.imread(str(path))
             img = sim(frame) if sim else frame
             dets, cands = system(img)
+            s = frame.shape[1] / img.shape[1]
+            if s != 1:  # düşük çözünürlüklü kamera: kare küçük işlendi, kutular ilk boyuta ölçeklenir
+                up = lambda bx: tuple(int(round(v * s)) for v in bx)  # noqa: E731
+                dets = [(up(bx), sc) for bx, sc in dets]
+                cands = None if cands is None else [up(bx) for bx in cands]
             m["kosul_" + getattr(system, "condition", lambda: "normal")()] = m.get("kosul_" + getattr(system, "condition", lambda: "normal")(), 0) + 1
             conf = tf(dets)
             boxes = [b for b, _ in conf]
@@ -170,8 +192,11 @@ def main():
 
     system = {"ours": Ours, "yolo": Yolo, "hybrid": Hybrid}[args.system](args)
     results = []
-    for kind in args.kinds.split(","):
-        for sev in ([0] if kind == "temiz" else [int(s) for s in args.severities.split(",")]):
+    kinds = []
+    for k in args.kinds.split(","):
+        kinds += ["temiz", *CAM_KINDS, *CAM_PROFILES] if k == "kamera" else [k]
+    for kind in kinds:
+        for sev in ([0] if kind == "temiz" or kind in CAM_PROFILES else [int(s) for s in args.severities.split(",")]):
             t0 = time.time()
             m = run_condition(system, frames, kind, sev, args.seed)
             row = {"kosul": kind, "siddet": sev, "kare": m["frames"], "drone": m["n"],
@@ -190,7 +215,7 @@ def main():
                                                       "kare_video": args.max_frames, "sonuc": results},
                                                      ensure_ascii=False, indent=1), encoding="utf-8")
     f = lambda v: "-" if v is None else f"{v:.3f}"  # noqa: E731
-    lines = [f"# Kötü hava testi: {system.name}", "",
+    lines = [f"# Dayanıklılık testi: {system.name}", "",
              f"Videolar: {args.videos} (her biri ilk {args.max_frames} kare); hareket koşulu + zamansal 3/5.", "",
              "| Koşul | Şiddet | Aday yakalama | Duyarlılık | Sade | Karmaşık | Yanlış alarm / kare |",
              "|---|---|---|---|---|---|---|"]

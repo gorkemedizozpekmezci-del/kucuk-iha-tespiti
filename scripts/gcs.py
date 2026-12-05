@@ -43,6 +43,7 @@ from drone.detector import Detector  # noqa: E402
 from drone.temporal import TemporalFilter  # noqa: E402
 from drone.tracking import ACTIVE_WITHIN, Tracker, center  # noqa: E402
 from drone.visibility import LABELS, Visibility  # noqa: E402
+from drone.camera import CameraSim  # noqa: E402
 from drone.weather import WeatherSim  # noqa: E402
 
 OUT = ROOT / "outputs" / "gcs"
@@ -55,7 +56,8 @@ VIS_MODES = {"Otomatik": "auto", "Kapalı": None, "Gece": "gece", "Sis": "sis", 
 SIM_CHOICES = {"Yok": None, "Sis (orta)": ("sis", 2), "Sis (yoğun)": ("sis", 3),
                "Gece (orta)": ("gece", 2), "Gece (yoğun)": ("gece", 3),
                "Yağmur (orta)": ("yagmur", 2), "Yağmur (yoğun)": ("yagmur", 3),
-               "Kar (orta)": ("kar", 2), "Kar (yoğun)": ("kar", 3)}
+               "Kar (orta)": ("kar", 2), "Kar (yoğun)": ("kar", 3),
+               "Web kamerası": ("web_kamerasi", 0), "Güvenlik kamerası": ("guvenlik_kamerasi", 0)}
 SRC_NAMES = {"bizim": "bizim sistem", "yolo": "YOLO11n", "ikisi": "ikisi de"}
 VIS_FIX = {"gece": "yalnız bilgi", "sis": "yalnız bilgi", "yagis": "zamansal minimum"}  # bkz. configs/default.yaml enhance
 VIS_ASCII = {"gece": "GECE", "sis": "SIS", "yagis": "YAGMUR/KAR"}
@@ -104,7 +106,7 @@ class GCS:
         self.tf, self.tracker = TemporalFilter(5, 3), Tracker(kalman=not args.no_kalman)
         self.source = self.it = self.job = self.writer = None
         self.kind = self.value = None
-        self.paused, self.frame_idx, self.times = False, 0, deque(maxlen=30)
+        self.paused, self.frame_idx, self.n_read, self.times = False, 0, 0, deque(maxlen=30)
         self.last_frame, self.log_file, self.blink = None, None, False
         self._photo = self._target_photo = None
         self.build_ui()
@@ -187,9 +189,9 @@ class GCS:
         cb = ttk.Combobox(thr, textvariable=self.v_vis, values=list(VIS_MODES), width=10, state="readonly")
         cb.pack(side="left")
         cb.bind("<<ComboboxSelected>>", lambda e: (self.on_vis_mode(), self.root.focus_set()))
-        tk.Label(thr, text="Yapay hava (test)", bg=C["bg"], fg=C["muted"]).pack(side="left", padx=(18, 6))
+        tk.Label(thr, text="Yapay hava / kamera (test)", bg=C["bg"], fg=C["muted"]).pack(side="left", padx=(18, 6))
         self.v_sim = tk.StringVar(value="Yok")
-        cb2 = ttk.Combobox(thr, textvariable=self.v_sim, values=list(SIM_CHOICES), width=14, state="readonly")
+        cb2 = ttk.Combobox(thr, textvariable=self.v_sim, values=list(SIM_CHOICES), width=17, state="readonly")
         cb2.pack(side="left")
         cb2.bind("<<ComboboxSelected>>", lambda e: (self.on_sim(), self.root.focus_set()))
         tk.Label(thr, text="gri: aday   sarı: doğrulanıyor   kırmızı: onaylı hedef", bg=C["bg"],
@@ -305,8 +307,19 @@ class GCS:
 
     def on_sim(self):
         choice = SIM_CHOICES[self.v_sim.get()]
-        self.sim = WeatherSim(*choice, seed=0) if choice else None
-        self.log(f"Yapay hava: {self.v_sim.get()}" + (" (görüntüye benzetim ekleniyor, gerçek hava değil)"
+        was_cam = isinstance(self.sim, CameraSim)
+        if was_cam or (choice and choice[0] in ("web_kamerasi", "guvenlik_kamerasi")):
+            # kamera profili kareyi küçültür (sistem küçük kareyi işler): boyut değişince önceki kare ve izler geçersiz
+            self.det.reset()
+            self.tf.reset()
+            self.tracker.reset()
+        if choice is None:
+            self.sim = None
+        elif choice[0] in ("web_kamerasi", "guvenlik_kamerasi"):  # düşük kaliteli kamera (src/drone/camera.py)
+            self.sim = CameraSim(*choice, seed=0)
+        else:
+            self.sim = WeatherSim(*choice, seed=0)
+        self.log(f"Yapay hava / kamera: {self.v_sim.get()}" + (" (görüntüye benzetim ekleniyor, gerçek değil)"
                                                       if choice else ""), "accent")
 
     def on_vis_mode(self):
@@ -387,7 +400,7 @@ class GCS:
         self.det.reset()
         self.tf.reset()
         self.tracker.reset()
-        self.frame_idx, self.paused = 0, False
+        self.frame_idx, self.n_read, self.paused = 0, 0, False
         self.last_cond = "normal"
         if self.sim is not None:
             self.sim.reset()
@@ -404,6 +417,11 @@ class GCS:
         if self.source is not None:
             self.source.close()
         self.source = self.it = None
+
+    def eff_fps(self):
+        """İşlenen karelerin hızı: düşük kare hızı benzetiminde (kamera profili) kaynak hızının 1 / step'i."""
+        step = getattr(self.sim, "step", 1) if self.sim is not None else 1
+        return self.source.fps / step
 
     def schedule(self, ms):
         if self.job is not None:
@@ -433,6 +451,10 @@ class GCS:
                 self.log("Kaynak sona erdi (R: baştan, O: başka video)", "muted")
             self.update_status()
             return
+        self.n_read += 1
+        if self.sim is not None and not getattr(self.sim, "keep", lambda i: True)(self.n_read):
+            self.schedule(max(1, int(1000 / self.source.fps)))  # düşük kare hızı benzetimi: bu kare atlanır
+            return
         self.process(frame)
         self.schedule(max(1, int(1000 * (1 / self.source.fps - (time.perf_counter() - t_start)))))
 
@@ -460,7 +482,7 @@ class GCS:
         self.times.append(time.perf_counter() - t0)
         conf_set = {tuple(b) for b, _ in self.tf(raw)}
         self.frame_idx += 1
-        t = self.frame_idx / self.source.fps
+        t = self.n_read / self.source.fps  # video zamanı (atlanan kareler dahil)
         events = self.tracker.update(raw, conf_set, t)
         for tr in self.tracker.tracks:
             if tr.misses == 0 and tuple(tr.box) in det_probs:
@@ -512,7 +534,7 @@ class GCS:
             x, y, w, h = (int(round(v)) for v in sb(tr.box))
             cv2.rectangle(vis, (x, y), (x + w, y + h), BGR["amber"], 1, cv2.LINE_AA)
             tag(vis, f"? {tr.prob:.2f}", (x, y - 6), BGR["amber"], 0.88 * fs)
-        fps = self.source.fps if self.source is not None else 25
+        fps = self.eff_fps() if self.source is not None else 25
         for tr in self.tracker.active():
             pts = np.array([(px * s, py * s) for px, py in tr.trail], np.int32)
             if len(pts) > 1:
@@ -550,7 +572,7 @@ class GCS:
             OUT.mkdir(parents=True, exist_ok=True)
             path = OUT / f"kayit_{datetime.datetime.now():%Y%m%d_%H%M%S}.mp4"
             size = (vis.shape[1], vis.shape[0])
-            self.writer = (cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.source.fps, size),
+            self.writer = (cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.eff_fps(), size),
                            size, path.relative_to(ROOT).as_posix())
             self.log(f"Kayıt dosyası: {self.writer[2]}", "accent")
         w, size, _ = self.writer
@@ -617,7 +639,7 @@ class GCS:
         if self.args.hfov:
             az, el = self.angles(cx, cy, frame.shape)
             lines.append(f"az/el   {az:+.1f}° / {el:+.1f}°")
-        spd, hdg = tr.speed_heading(self.source.fps)
+        spd, hdg = tr.speed_heading(self.eff_fps())
         lines.append(f"hız     {spd:.0f} px/sn, yön {hdg:.0f}°" if spd > 10 else "hız     duruyor")
         lines.append(f"izlenme {tr.duration:.1f} sn")
         if tr.misses >= SHOW_LOST_AFTER:
@@ -638,7 +660,7 @@ class GCS:
                 name, state, tg = f"HEDEF-{tr.id}", "ONAYLI", "onay"
             else:
                 name, state, tg = f"HEDEF-{tr.id}", "kayıp", "kayip"
-            spd, hdg = tr.speed_heading(self.source.fps)
+            spd, hdg = tr.speed_heading(self.eff_fps())
             self.table.insert("", "end", values=(name, state, self.where(tr, shape),
                                                  f"{spd:.0f} px/s {hdg:.0f}°" if spd > 10 else "duruyor",
                                                  f"{tr.prob:.2f}", f"{tr.duration:.1f}s"), tags=(tg,))
@@ -661,7 +683,7 @@ class GCS:
                                     fg=C["amber"] if cond != "normal" else C["text"])
         if cond != self.last_cond:
             self.log(f"Görüş koşulu: {LABELS[cond]}" + (f" -> {VIS_FIX[cond]}" if cond != "normal" else ""),
-                     "amber" if cond != "normal" else "muted", self.frame_idx / self.source.fps)
+                     "amber" if cond != "normal" else "muted", self.n_read / self.source.fps)
             self.last_cond = cond
 
     def update_status(self):

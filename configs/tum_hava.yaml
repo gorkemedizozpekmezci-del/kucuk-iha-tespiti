@@ -6,6 +6,7 @@
 
 preprocess:
   resize_width: 960         # 0 = yeniden boyutlandırma yok
+  upscale: false            # true: dar kare 960x540 kutusuna büyütülür; denendi, düşük çözünürlükte duyarlılık kazancı yok, 2,5 kat yavaş
   stretch_low_pct: 1.0      # kontrast germe alt yüzdelik (Ders 5)
   stretch_high_pct: 99.0    # kontrast germe üst yüzdelik
   blur_ksize: 3             # Gauss filtresi çekirdek boyutu (Ders 8)
@@ -50,6 +51,9 @@ filter:
   max_candidates: 20        # kare başına en fazla aday
   motion_quota: 8           # kotanın 8'i hareket adaylarına: bina / ağaç önünde duyarlılık %36 -> %77 (deney notları)
   nms_iou: 0.3
+
+merge:                      # yakın drone tespitlerini birleştirme (src/drone/detector.py)
+  max_area_ratio: 16        # alanları 16 kattan çok farklı tespitler birleşmez (büyük yanlış kutu küçük drone'u yutmasın); içerdeki büyük parça birleşir
 
 crop:
   pad_ratio: 0.5            # kutuyu her yönden %50 genişlet (bağlam)

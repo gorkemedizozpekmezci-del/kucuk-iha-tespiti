@@ -2,6 +2,7 @@
 
 preprocess:
   resize_width: 960         # 0 = yeniden boyutlandırma yok
+  upscale: false            # true: dar kare resize_width x 9/16 kutusuna büyütülür (denendi, bkz. deney notları)
   stretch_low_pct: 1.0      # kontrast germe alt yüzdelik (Ders 5)
   stretch_high_pct: 99.0    # kontrast germe üst yüzdelik
   blur_ksize: 3             # Gauss filtresi çekirdek boyutu (Ders 8)
@@ -46,6 +47,9 @@ filter:
   max_candidates: 20        # kare başına en fazla aday
   motion_quota: 0           # >0: kotanın bu kadarı hareket adaylarına ayrılır (bina / ağaç önündeki drone için)
   nms_iou: 0.3
+
+merge:                      # yakın drone tespitlerini birleştirme (src/drone/detector.py)
+  max_area_ratio: null      # 16: yalnız benzer boyutlu tespitler birleşir (configs/tum_hava.yaml); null = sınır yok
 
 crop:
   pad_ratio: 0.5            # kutuyu her yönden %50 genişlet (bağlam)

@@ -5,6 +5,8 @@
   yanlis_alarm.png     video kümelerinde yanlış alarm (küçük çoklu grafik: takip, FBD)
   hiz.png              CPU hızı (640x480), 4 ve 1 iş parçacığı, 15 FPS hedefi
   kotu_hava.png        yapay kötü havada duyarlılık ve yanlış alarm (outputs/weather/*.json), şiddete göre
+  kamera.png           düşük kaliteli kamerada duyarlılık: bozulma türü ve şiddete göre, bizim / YOLO11n / melez
+  kamera_ornek.png     kamera bozulmalarının bir drone üzerindeki görünümü (DUT video13; veri seti yoksa atlanır)
 
 Hız değerleri bench_pipeline.py / bench_yolo.py çıktılarından (deney notlarındaki tablo) elle girilmiştir.
 """
@@ -22,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 E2E = ROOT / "outputs" / "e2e"
 OUT = ROOT / "outputs" / "figures"
 
-# renkler: kategorik palet ilk iki yuva (doğrulanmış), metin ve ızgara nötr
-OURS, YOLO = "#2a78d6", "#eb6834"
+# renkler: kategorik paletin ilk üç yuvası (doğrulanmış), metin ve ızgara nötr
+OURS, YOLO, HYBRID = "#2a78d6", "#eb6834", "#1baf7a"
 TEXT, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#ffffff"
 
 SPEED = {  # FPS, 640x480, docs/deney_notlari.md "H4: YOLO11n ile karşılaştırma"
@@ -119,7 +121,7 @@ def speed():
 
 
 WEATHER = [("ours_baseline", "Bizim, başlangıç (cnn3mb)", MUTED, "--"),
-           ("ours_nihai_kota8", "Bizim, nihai (tüm hava CNN + uyarlama + kota)", OURS, "-"),
+           ("ours_nihai_v4", "Bizim, nihai (tüm hava CNN + uyarlama, configs/tum_hava.yaml)", OURS, "-"),
            ("yolo", "YOLO11n (temiz veriyle)", YOLO, "--"),
            ("yolo_hava", "YOLO11n (kötü hava eğitimli)", YOLO, "-")]
 
@@ -156,6 +158,91 @@ def weather():
     plt.close(fig)
 
 
+CAMERA = [("kamera_ours", "Bizim (tüm hava CNN, configs/tum_hava.yaml)", OURS, "-", "o"),
+          ("kamera_yolo_hava", "YOLO11n (kötü hava eğitimli)", YOLO, "--", "s"),
+          ("kamera_hybrid09", "Melez (bizim + YOLO11n, 0,9)", HYBRID, "-", "^")]
+
+
+def camera():
+    """1 x 6 küçük çoklu grafik: beş bozulma türünde şiddete göre duyarlılık + iki kamera profili."""
+    wdir = ROOT / "outputs" / "weather"
+    runs = [(json.loads((wdir / f"{t}.json").read_text(encoding="utf-8"))["sonuc"], n, c, ls, mk)
+            for t, n, c, ls, mk in CAMERA if (wdir / f"{t}.json").exists()]
+    if not runs:
+        return
+    kinds = [("jpeg", "JPEG sıkıştırma", ["temiz", "q40", "q20", "q10"]),
+             ("cozunurluk", "Düşük çözünürlük", ["temiz", "480p", "360p", "240p"]),
+             ("bulaniklik", "Hareket bulanıklığı", ["temiz", "7 px", "13 px", "21 px"]),
+             ("gurultu", "Algılayıcı gürültüsü", ["temiz", "σ 4", "σ 8", "σ 14"]),
+             ("fps", "Düşük kare hızı", ["25", "12,5", "8,3", "5"])]
+    fig, axes = plt.subplots(1, 6, figsize=(13, 3.3), dpi=200, gridspec_kw=dict(width_ratios=[1, 1, 1, 1, 1, 1.6]))
+    for j, (k, title, ticks) in enumerate(kinds):
+        ax = axes[j]
+        for res, name, col, ls, mk in runs:
+            clean = next(r for r in res if r["kosul"] == "temiz")
+            rows = [clean] + sorted((r for r in res if r["kosul"] == k), key=lambda r: r["siddet"])
+            ax.plot([r["siddet"] for r in rows], [r["duyarlilik"] for r in rows], ls, color=col, linewidth=2,
+                    marker=mk, markersize=5, label=name)
+        ax.set_title(title, color=TEXT, fontsize=9, loc="left")
+        ax.set_ylim(0.5, 1)
+        ax.set_xticks([0, 1, 2, 3], ticks, fontsize=7, color=TEXT)
+        style(ax, "Duyarlılık" if j == 0 else "")
+    ax = axes[5]
+    profs = [("temiz", "temiz"), ("web_kamerasi", "web\nkamerası"), ("guvenlik_kamerasi", "güvenlik\nkamerası")]
+    w = 0.26
+    for i, (res, name, col, ls, mk) in enumerate(runs):
+        vals = [next(r for r in res if r["kosul"] == p)["duyarlilik"] for p, _ in profs]
+        bars = ax.bar(np.arange(3) + (i - 1) * (w + 0.02), vals, w, color=col)
+        bar_labels(ax, bars, lambda v: f"{v:.2f}".replace(".", ","))
+    ax.set_xticks(range(3), [t for _, t in profs], fontsize=7, color=TEXT)
+    ax.set_ylim(0.5, 1)
+    ax.set_title("Kamera profilleri", color=TEXT, fontsize=9, loc="left")
+    style(ax, "")
+    h, lab = axes[0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0, 1, 0.8))
+    fig.suptitle("Düşük kaliteli kamera benzetimi, DUT takip videoları (6 video, 1100 kare)", color=TEXT, fontsize=10,
+                 x=0.01, ha="left", y=0.98)
+    fig.legend(h, lab, frameon=False, fontsize=8, loc="upper left", ncol=3, bbox_to_anchor=(0.005, 0.92),
+               handlelength=4)
+    fig.savefig(OUT / "kamera.png", facecolor=SURFACE)
+    plt.close(fig)
+
+
+def camera_examples(video="video13", frame_no=100, win=(192, 120)):
+    """Aynı karenin bozulmuş halleri, drone çevresinden büyütülmüş kesit (en yakın komşu, pikseller görünsün)."""
+    import cv2
+    import sys
+    sys.path.insert(0, str(ROOT / "src"))
+    from drone.camera import CameraSim
+    from drone.datasets import dut_tracking
+    try:
+        path, gts = next(it for i, it in enumerate(dut_tracking(video)) if i == frame_no)
+    except (StopIteration, FileNotFoundError, OSError):
+        return
+    frame = cv2.imread(str(path))
+    H, W = frame.shape[:2]
+    x, y, bw, bh = gts[0]
+    cx, cy = x + bw // 2, y + bh // 2
+    x0 = int(np.clip(cx - win[0] // 2, 0, W - win[0]))
+    y0 = int(np.clip(cy - win[1] // 2, 0, H - win[1]))
+    panels = [("Temiz (1920×1080)", None), ("JPEG kalite 10", ("jpeg", 3)), ("240p", ("cozunurluk", 3)),
+              ("Hareket bulanıklığı 21 px", ("bulaniklik", 3)), ("Gürültü σ 14", ("gurultu", 3)),
+              ("Web kamerası profili", ("web_kamerasi", 0)), ("Güvenlik kamerası profili", ("guvenlik_kamerasi", 0))]
+    fig, axes = plt.subplots(1, len(panels), figsize=(14, 1.9), dpi=200)
+    for ax, (title, sim) in zip(axes, panels):
+        img = frame if sim is None else CameraSim(sim[0], sim[1], seed=0)(frame, restore=True)
+        crop = img[y0:y0 + win[1], x0:x0 + win[0]]
+        ax.imshow(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB), interpolation="nearest")
+        ax.set_title(title, color=TEXT, fontsize=8, loc="left")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+    fig.tight_layout()
+    fig.savefig(OUT / "kamera_ornek.png", facecolor=SURFACE, bbox_inches="tight", pad_inches=0.05)
+    plt.close(fig)
+
+
 def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -164,6 +251,8 @@ def main():
     false_alarms()
     speed()
     weather()
+    camera()
+    camera_examples()
     print("\n".join(str(p) for p in sorted(OUT.glob("*.png"))))
 
 
