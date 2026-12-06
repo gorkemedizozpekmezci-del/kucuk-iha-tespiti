@@ -1,0 +1,22 @@
+# Zor negatif ince ayarı: tüm hava CNN'inden (models/cnn3mb_tumhava) başlayıp drone olmayan yerel videolardan
+# (oda, yüz; scripts/make_negative_crops.py, kaynak "yerel") çıkarılan arka plan kırpıntıları eklenerek kısa eğitim.
+# Kaynak dengeli örneklemede "yerel | background" grubu diğer gruplar kadar sık görülür. Kötü hava artırması
+# tüm hava modelindeki gibi açık kalır (öğrenileni unutmasın); öğrenme oranı düşük.
+
+classes: [drone, bird, background]
+model:
+  widths: [16, 32, 64, 64]
+  dropout: 0.3
+train:
+  init_from: models/cnn3mb_tumhava
+  epochs: 8
+  batch_size: 256
+  lr: 0.0002
+  weight_decay: 0.0001
+  class_weights: balanced
+  sampler: source_balanced
+  downscale_aug: true
+  weather_p: 0.3
+  early_stop_patience: 4
+  num_workers: 0
+  seed: 0

@@ -12,6 +12,13 @@ Puanlar farklı ölçeklerde (CNN olasılığı / YOLO güveni); birleştirmede 
 from .evaluate import is_hit
 
 
+def ours_only_threshold(ours_only_min, camera_moving):
+    """Kamera hareket ederken (src/drone/camera_motion.py) bizim sistemin kare farkı ayırt ediciliğini yitirir; yalnız
+    bizim bulduğumuz tespitler alınmaz, YOLO11n'ye güvenilir (DUT hareketli kamera videolarında melez yanlış alarmının
+    çoğu bunlardı). Kamera hareketi algılama kapalıysa camera_moving hep False'tur."""
+    return float("inf") if camera_moving else ours_only_min
+
+
 def fuse(ours, yolo, ours_only_min=None):
     """ours, yolo: [(kutu, puan)] -> [(kutu, puan, kaynak)].
 

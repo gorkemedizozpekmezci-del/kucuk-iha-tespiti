@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from .boxes import iou, nms
+from .camera_motion import CameraMotion
 from .preprocess import preprocess
 from .visibility import Visibility
 
@@ -195,6 +196,10 @@ class CandidateGenerator:
         self.vis = Visibility(ecfg) if ecfg.get("enabled") else None
         self.condition = "normal"
         self.bg = None  # kayan ortalama arka plan (motion.method: bg / both)
+        mcfg = cfg.get("motion", {})
+        # kamera hareketi algılama (src/drone/camera_motion.py): hareket ederken kare farkı adayları kapatılır
+        self.cam = CameraMotion(threshold=mcfg.get("camera_threshold", 0.15)) if mcfg.get("camera_check") else None
+        self.cam_moving = False
 
     def reset(self):
         self.prev_gray = None
@@ -202,6 +207,9 @@ class CandidateGenerator:
         self.condition = "normal"
         if self.vis is not None:
             self.vis.reset()
+        if self.cam is not None:
+            self.cam.reset()
+        self.cam_moving = False
 
     def _from_response(self, resp, tcfg, source, sky, factor=1, tag=None):
         """Yanıt -> eşik -> morfoloji -> bileşenler. `factor`: piramit seviyesinin ölçeği."""
@@ -233,6 +241,8 @@ class CandidateGenerator:
     def __call__(self, frame):
         """Aday listesi ve ölçek döndürür (kutular işlenmiş görüntü koordinatlarındadır)."""
         gray, scale = preprocess(frame, self.cfg["preprocess"])
+        if self.cam is not None:  # ham (uyarlanmamış) kareyle
+            self.cam_moving = self.cam.update(gray)
         polarity = self.cfg["tophat"]["polarity"]
         if self.vis is not None:  # kötü hava / düşük ışık uyarlaması
             gray, self.condition = self.vis(gray, frame)
@@ -260,7 +270,8 @@ class CandidateGenerator:
                 cands += self._from_response(resp, tcfg, "tophat", s, factor=2 ** level, tag=f"tophat{level}")
 
         mcfg = self.cfg["motion"]
-        if mcfg["enabled"] and self.prev_gray is not None and self.prev_gray.shape == gray.shape:
+        if (mcfg["enabled"] and self.prev_gray is not None and self.prev_gray.shape == gray.shape
+                and not self.cam_moving):  # kamera hareket ederken kare farkı her yerde büyük: yalnız top-hat
             resp = motion_response(self.prev_gray, gray, mcfg["compensate"])
             method = mcfg.get("method", "diff")
             if method in ("bg", "both"):

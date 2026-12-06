@@ -97,8 +97,10 @@ class HybridSystem:
         self.ours.reset()
 
     def __call__(self, frame):
-        from drone.hybrid import fuse
-        return [(b, s) for b, s, _ in fuse(self.ours(frame), self.yolo(frame), self.ours_only_min)]
+        from drone.hybrid import fuse, ours_only_threshold
+        ours = self.ours(frame)
+        oom = ours_only_threshold(self.ours_only_min, getattr(self.ours.det.gen, "cam_moving", False))
+        return [(b, s) for b, s, _ in fuse(ours, self.yolo(frame), oom)]
 
 
 class Temporal:

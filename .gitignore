@@ -16,3 +16,5 @@ runs/
 yolo11n.pt
 *.docx
 *.pdf
+data/yolo_negatif/
+data/yolo_hava_negatif.yaml

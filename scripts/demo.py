@@ -380,7 +380,8 @@ def main():
     src.add_argument("--camera", type=int)
     src.add_argument("--dut")
     src.add_argument("--fbd")
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_tumhava"), help="CNN (temiz hava: models/cnn3mb)")
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_negatif"),
+                    help="CNN (zor negatifsiz tüm hava: models/cnn3mb_tumhava; temiz hava: models/cnn3mb)")
     ap.add_argument("--config", default=str(ROOT / "configs" / "tum_hava.yaml"), help="ayar (uyarlamasız: configs/default.yaml)")
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--motion-min", type=float, default=0.75, help="<0 = hareket koşulu kapalı")

@@ -60,7 +60,6 @@ SIM_CHOICES = {"Yok": None, "Sis (orta)": ("sis", 2), "Sis (yoğun)": ("sis", 3)
                "Web kamerası": ("web_kamerasi", 0), "Güvenlik kamerası": ("guvenlik_kamerasi", 0)}
 SRC_NAMES = {"bizim": "bizim sistem", "yolo": "YOLO11n", "ikisi": "ikisi de"}
 VIS_FIX = {"gece": "yalnız bilgi", "sis": "yalnız bilgi", "yagis": "zamansal minimum"}  # bkz. configs/default.yaml enhance
-VIS_ASCII = {"gece": "GECE", "sis": "SIS", "yagis": "YAGMUR/KAR"}
 SHOW_LOST_AFTER = 3  # tek tük kaçırılan kareler etiketi oynatmasın
 
 
@@ -95,7 +94,6 @@ class GCS:
         self.det = Detector(cfg, args.run, "opencv", "cpu", args.threads, args.threshold, 0.5,
                             self.motion_value if args.motion_min >= 0 else None)
         self.enh_cfg = dict(cfg.get("enhance", {}))
-        self.last_cond = "normal"
         self.sim = None  # yapay hava (sunum / test için)
         self.yolo = None  # melez mod: bizim sistem + YOLO11n (src/drone/hybrid.py)
         if args.hybrid:
@@ -113,7 +111,8 @@ class GCS:
         self.box = self.video_box()
         self.show_placeholder("Kaynak secin:  Video ac (O)  ya da  Kamera")
         self.log(f"Sistem hazır. Model: {Path(args.run).name} (0,59 MB), CPU, "
-                 f"{args.threads} iş parçacığı, eşik {args.threshold:.2f}", "accent")
+                 f"{args.threads} iş parçacığı, eşik {args.threshold:.2f}"
+                 + (f" | melez: YOLO11n {Path(args.hybrid).parent.parent.name}" if args.hybrid else ""), "accent")
         self.center_window()
         self.tick()
 
@@ -166,12 +165,12 @@ class GCS:
         self.pause_btn = ttk.Button(bar, text="Duraklat (Boşluk)", command=self.toggle_pause)
         self.pause_btn.pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Baştan (R)", command=self.restart).pack(side="left", padx=(6, 0))
-        self.v_cands = tk.BooleanVar(value=True)
+        self.v_cands = tk.BooleanVar(value=False)  # tarama ayrıntısı (aday / doğrulanan kutular); varsayılan kapalı
         self.v_panels = tk.BooleanVar(value=False)
         self.v_motion = tk.BooleanVar(value=self.args.motion_min >= 0)
         self.v_record = tk.BooleanVar(value=False)
         self.v_sound = tk.BooleanVar(value=False)
-        for text, var, cmd in (("Adaylar", self.v_cands, None), ("Ara çıktılar (P)", self.v_panels, None),
+        for text, var, cmd in (("Taramayı göster", self.v_cands, None), ("Ara çıktılar (P)", self.v_panels, None),
                                ("Hareket koşulu", self.v_motion, self.on_motion),
                                ("Kayıt", self.v_record, self.on_record), ("Sesli uyarı", self.v_sound, None)):
             ttk.Checkbutton(bar, text=text, variable=var, command=cmd).pack(side="left", padx=(12, 0))
@@ -194,7 +193,7 @@ class GCS:
         cb2 = ttk.Combobox(thr, textvariable=self.v_sim, values=list(SIM_CHOICES), width=17, state="readonly")
         cb2.pack(side="left")
         cb2.bind("<<ComboboxSelected>>", lambda e: (self.on_sim(), self.root.focus_set()))
-        tk.Label(thr, text="gri: aday   sarı: doğrulanıyor   kırmızı: onaylı hedef", bg=C["bg"],
+        tk.Label(thr, text="kırmızı: onaylı İHA   (taramada gri: aday, sarı: doğrulanıyor)", bg=C["bg"],
                  fg=C["muted"]).pack(side="right")
 
         def section(title):
@@ -238,8 +237,8 @@ class GCS:
         grid = tk.Frame(s, bg=C["panel"])
         grid.pack(fill="x", padx=10, pady=(0, 8))
         self.sys = {}
-        for i, k in enumerate(("Kaynak", "Mod", "Çözünürlük", "Hız", "Görüş", "Aday / kare", "Aday aşaması",
-                               "Kırpma + CNN", "Kayıt")):
+        for i, k in enumerate(("Kaynak", "Mod", "Çözünürlük", "Hız", "Görüş", "Kamera", "Aday / kare",
+                               "Aday aşaması", "Kırpma + CNN", "Kayıt")):
             tk.Label(grid, text=k, bg=C["panel"], fg=C["muted"], anchor="w").grid(row=i, column=0, sticky="w")
             v = tk.Label(grid, text="-", bg=C["panel"], fg=C["text"], anchor="w", font=("Consolas", 10))
             v.grid(row=i, column=1, sticky="w", padx=(12, 0))
@@ -401,7 +400,6 @@ class GCS:
         self.tf.reset()
         self.tracker.reset()
         self.frame_idx, self.n_read, self.paused = 0, 0, False
-        self.last_cond = "normal"
         if self.sim is not None:
             self.sim.reset()
         self.times.clear()
@@ -468,8 +466,9 @@ class GCS:
         det_src = {}
         if self.yolo is not None:  # melez: iki sistemin tespitleri birleştirilir
             from drone.evaluate import is_hit
-            from drone.hybrid import fuse
-            fused = fuse([(d.box, d.prob) for d in dets], self.yolo(frame), self.args.ours_only_min)
+            from drone.hybrid import fuse, ours_only_threshold
+            fused = fuse([(d.box, d.prob) for d in dets], self.yolo(frame),
+                         ours_only_threshold(self.args.ours_only_min, self.det.gen.cam_moving))
             for fb, _, src in fused:
                 det_src[tuple(fb)] = src
                 if src == "ikisi":  # kutu YOLO'nun; olasılıklar eşleşen bizim tespitten
@@ -492,7 +491,7 @@ class GCS:
         for kind, tr in events:
             if kind == "onay":
                 cx, cy = center(tr.box)
-                self.log(f"HEDEF-{tr.id} onaylandı | güven {tr.prob:.2f} | konum ({cx:.0f}, {cy:.0f}) px", "red", t)
+                self.log(f"HEDEF-{tr.id} onaylandı | güven {self.pct(tr)} | konum ({cx:.0f}, {cy:.0f}) px", "red", t)
                 if self.v_sound.get():
                     try:
                         import winsound
@@ -501,7 +500,7 @@ class GCS:
                         pass
             else:
                 self.log(f"HEDEF-{tr.id} izden düştü | izlenme {tr.duration:.1f} sn | en yüksek güven "
-                         f"{tr.max_prob:.2f}", "muted", t)
+                         f"{self.pct(tr, tr.max_prob)}", "muted", t)
         self.last_frame = frame
         vis = self.draw(frame, boxes, probs, t)
         if self.v_panels.get():
@@ -530,10 +529,10 @@ class GCS:
                 is_bird = self.bird_idx is not None and int(np.argmax(p)) == self.bird_idx
                 x, y, w, h = (int(round(v)) for v in sb(b))
                 cv2.rectangle(vis, (x, y), (x + w, y + h), BGR["bird"] if is_bird else BGR["cand"], 1)
-        for tr in self.tracker.tentative():
+        for tr in (self.tracker.tentative() if self.v_cands.get() else []):  # doğrulanmamış iz: yalnız taramada
             x, y, w, h = (int(round(v)) for v in sb(tr.box))
             cv2.rectangle(vis, (x, y), (x + w, y + h), BGR["amber"], 1, cv2.LINE_AA)
-            tag(vis, f"? {tr.prob:.2f}", (x, y - 6), BGR["amber"], 0.88 * fs)
+            tag(vis, f"? {self.pct(tr)}", (x, y - 6), BGR["amber"], 0.88 * fs)
         fps = self.eff_fps() if self.source is not None else 25
         for tr in self.tracker.active():
             pts = np.array([(px * s, py * s) for px, py in tr.trail], np.int32)
@@ -552,12 +551,9 @@ class GCS:
                 cv2.circle(vis, tuple(int(v) for v in c1), 4, col, 1, cv2.LINE_AA)
             brackets(vis, b, col, 1 if lost else 2)
             note = (" (tahmin)" if tr.predicted else " (kayip?)") if lost else ""
-            tag(vis, f"HEDEF-{tr.id} {tr.prob:.2f}{note}", (b[0] - 4, b[1] - 10), col, fs)
+            tag(vis, f"HEDEF-{tr.id} {self.pct(tr)}{note}", (b[0] - 4, b[1] - 10), col, fs)
         live = self.source is not None and self.source.kind in ("camera", "stream")
         hud = ("CANLI " if live else f"VIDEO {fmt_t(t)} ") + datetime.datetime.now().strftime("%H:%M:%S")
-        cond = self.det.gen.condition if self.det.gen.vis is not None else "normal"
-        if cond != "normal":
-            hud += "  GORUS: " + VIS_ASCII[cond]
         tag(vis, hud, (8, H - 10), (220, 220, 220), fs)
         if self.writer is not None or self.v_record.get():
             (tw, _), _ = cv2.getTextSize("KAYIT", cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
@@ -633,7 +629,7 @@ class GCS:
             lines.append("(kalibre olasılık)")
         if self.yolo is not None:
             lines.append(f"kaynak  {SRC_NAMES.get(getattr(tr, 'det_source', 'bizim'), 'bizim')}")
-        lines += [f"ham     {tr.prob:.2f} (en yüksek {tr.max_prob:.2f})",
+        lines += [f"ham     %{100 * tr.prob:.0f} (en yüksek %{100 * tr.max_prob:.0f})",
                  f"boyut   {w:.0f} x {h:.0f} px",
                  f"konum   {cx:.0f}, {cy:.0f} px"]
         if self.args.hfov:
@@ -646,6 +642,16 @@ class GCS:
             lines.append(f"son {tr.misses} karede görülmedi" + (" (Kalman tahmini)" if tr.predicted else ""))
         self.target_txt.configure(text="\n".join(lines))
 
+    def pct(self, tr, v=None):
+        """Hedefin drone olma olasılığı, yüzde (varsayılan: son karedeki). Bizim CNN'in olasılığıysa ve kalibrasyon
+        varsa kalibre değer (scripts/calibration.py; ham 0,75 gerçekte ~%48), yoksa ham CNN ya da YOLO11n güveni."""
+        cp = getattr(tr, "class_probs", ())
+        if v is None:
+            v = float(cp[self.det.clf.classes.index("drone")]) if len(cp) else tr.prob
+        if len(cp) and self.det.clf.iso is not None:
+            v = float(np.interp(v, *self.det.clf.iso))
+        return f"%{100 * v:.0f}"
+
     def update_table(self, shape):
         self.table.delete(*self.table.get_children())
         rows = sorted(self.tracker.tracks, key=lambda t: (t.id is None, t.id or 0))
@@ -653,6 +659,8 @@ class GCS:
             if tr.id is None and tr.misses > 0:
                 continue
             if tr.id is None:
+                if not self.v_cands.get():  # doğrulanmamış izler yalnız tarama açıkken listelenir
+                    continue
                 name, state, tg = "-", "doğrulanıyor", "dogrula"
             elif tr.misses <= ACTIVE_WITHIN and tr.predicted:
                 name, state, tg = f"HEDEF-{tr.id}", "TAHMİN", "tahmin"
@@ -663,7 +671,7 @@ class GCS:
             spd, hdg = tr.speed_heading(self.eff_fps())
             self.table.insert("", "end", values=(name, state, self.where(tr, shape),
                                                  f"{spd:.0f} px/s {hdg:.0f}°" if spd > 10 else "duruyor",
-                                                 f"{tr.prob:.2f}", f"{tr.duration:.1f}s"), tags=(tg,))
+                                                 self.pct(tr), f"{tr.duration:.1f}s"), tags=(tg,))
 
     def update_system(self, frame):
         tm = self.det.timings
@@ -678,13 +686,20 @@ class GCS:
         gen = self.det.gen
         cond = gen.condition if gen.vis is not None else "normal"
         auto = gen.vis is not None and gen.vis.cfg.get("mode") == "auto"
-        txt = LABELS[cond] + (" (oto)" if auto else "") + (f" | {VIS_FIX[cond]}" if cond != "normal" else "")
+        fix = VIS_FIX.get(cond, "")
+        if cond == "gece" and tm.get("esik", self.det.threshold) > self.det.threshold:
+            fix = f"CNN eşiği {tm['esik']:.2f}"  # enhance.night_threshold
+        txt = LABELS[cond] + (" (oto)" if auto else "") + (f" | {fix}" if cond != "normal" else "")
         self.sys["Görüş"].configure(text=txt if gen.vis is not None else "iyileştirme kapalı",
-                                    fg=C["amber"] if cond != "normal" else C["text"])
-        if cond != self.last_cond:
-            self.log(f"Görüş koşulu: {LABELS[cond]}" + (f" -> {VIS_FIX[cond]}" if cond != "normal" else ""),
-                     "amber" if cond != "normal" else "muted", self.n_read / self.source.fps)
-            self.last_cond = cond
+                                    fg=C["text"])
+        if gen.cam is None:
+            cam = "denetim kapalı"
+        elif gen.cam_moving:
+            cam = "hareket ediyor (tek kare modu" + (", yalnız-bizim tespit yok)" if self.yolo is not None else ")")
+        else:
+            cam = "sabit"
+        self.sys["Kamera"].configure(text=cam)
+        # görüş koşulu değişimleri olay günlüğüne yazılmaz (sık değişir, İHA olayı değildir); sistem panelinde görünür
 
     def update_status(self):
         if self.it is None:
@@ -724,16 +739,18 @@ def main():
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--input")
     src.add_argument("--camera", type=int)
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_tumhava"), help="CNN (temiz hava: models/cnn3mb)")
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_negatif"),
+                    help="CNN (zor negatifsiz tüm hava: models/cnn3mb_tumhava; temiz hava: models/cnn3mb)")
     ap.add_argument("--config", default=str(ROOT / "configs" / "tum_hava.yaml"), help="ayar (uyarlamasız: configs/default.yaml)")
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--motion-min", type=float, default=0.75, help="<0 = hareket koşulu kapalı")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--width", type=int, help="video alanı genişliği (px); verilmezse ekrana göre seçilir")
     ap.add_argument("--no-kalman", action="store_true", help="iz takibinde Kalman filtresini kapat")
-    ap.add_argument("--hybrid", nargs="?", const=str(ROOT / "runs" / "yolo" / "yolo11n_hava" / "weights" / "best.pt"),
-                    help="melez mod: YOLO11n ağırlıkları da çalışır, tespitler birleştirilir (varsayılan: kötü hava "
-                         "eğitimli YOLO11n). Ultralytics gerekir")
+    ap.add_argument("--hybrid", nargs="?",
+                    const=str(ROOT / "runs" / "yolo" / "yolo11n_hava_negatif" / "weights" / "best.pt"),
+                    help="melez mod: YOLO11n ağırlıkları da çalışır, tespitler birleştirilir (varsayılan: kötü hava ve "
+                         "oda negatifleriyle eğitilmiş YOLO11n; önceki: runs/yolo/yolo11n_hava). Ultralytics gerekir")
     ap.add_argument("--ours-only-min", type=float, default=0.9,
                     help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı (ayar videolarında seçildi)")
     ap.add_argument("--hints", action="store_true",

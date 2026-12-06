@@ -30,6 +30,7 @@ from drone.datasets import dut_tracking  # noqa: E402
 from drone.evaluate import background_clutter, background_tag, is_hit  # noqa: E402
 from drone.temporal import TemporalFilter  # noqa: E402
 from drone.camera import KINDS as CAM_KINDS, PROFILES as CAM_PROFILES, CameraSim  # noqa: E402
+from drone.glass import KINDS as GLASS_KINDS, GlassSim  # noqa: E402
 from drone.weather import KINDS, WeatherSim  # noqa: E402
 
 OUT = ROOT / "outputs" / "weather"
@@ -86,9 +87,10 @@ class Hybrid:
         return self.ours.condition()
 
     def __call__(self, frame):
-        from drone.hybrid import fuse
+        from drone.hybrid import fuse, ours_only_threshold
         dets, cands = self.ours(frame)
-        return [(b, sc) for b, sc, _ in fuse(dets, self.yolo(frame), self.ours_only_min)], cands
+        oom = ours_only_threshold(self.ours_only_min, self.ours.det.gen.cam_moving)
+        return [(b, sc) for b, sc, _ in fuse(dets, self.yolo(frame), oom)], cands
 
 
 class Yolo:
@@ -113,6 +115,8 @@ def make_sim(kind, sev, seed):
         return None
     if kind in KINDS:
         return WeatherSim(kind, sev, seed=seed)
+    if kind in GLASS_KINDS:  # cam arkasından çekim: toz, damla, buğu, yansıma
+        return GlassSim(kind, sev, seed=seed)
     return CameraSim(kind, sev, seed=seed)
 
 
