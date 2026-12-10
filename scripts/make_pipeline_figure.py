@@ -68,7 +68,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", default="video19")
     ap.add_argument("--frame", type=int, default=60)
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
     args = ap.parse_args()
     cfg = yaml.safe_load(open(args.config, encoding="utf-8"))

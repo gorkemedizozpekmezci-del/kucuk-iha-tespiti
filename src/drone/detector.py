@@ -220,6 +220,18 @@ class Detector:
         self.gen = CandidateGenerator(cand_cfg)
         self.clf = Classifier(run_dir, backend, device, threads)
         self.drone_idx = self.clf.classes.index("drone")
+        # koşula göre model seçimi (enhance.condition_models, ör. {gece: runs/cnn3mb_hava3}): görüş koşulu algılanınca
+        # o koşul için eğitilmiş CNN kullanılır, diğer karelerde ana model. Temiz havadaki sonuç ana modelinkiyle aynı kalır.
+        self.cond_clf = {}
+        loaded = {}
+        for cond, rd in (cand_cfg.get("enhance", {}).get("condition_models") or {}).items():
+            key = str(Path(rd).resolve())
+            if key not in loaded:
+                loaded[key] = Classifier(rd, backend, device, threads)
+                if loaded[key].classes != self.clf.classes:
+                    raise ValueError(f"{rd}: sınıflar ana modelden farklı ({loaded[key].classes} != {self.clf.classes})")
+            self.cond_clf[cond] = loaded[key]
+        self.active_clf = self.clf
         self.threshold = threshold
         self.merge_pad = merge_pad  # None = birleştirme yok
         self.motion_min = motion_min
@@ -227,6 +239,16 @@ class Detector:
 
     def reset(self):
         self.gen.reset()
+
+    def box_activity(self, box):
+        """Orijinal koordinattaki kutu için son kare farkında (hareket oranı, kutu içi ortalama fark); önceki kare yoksa None."""
+        if getattr(self, "last_diff", None) is None:
+            return None
+        b = tuple(int(round(v * self.last_scale)) for v in box)
+        x, y, w, h = b
+        H, W = self.last_diff.shape
+        inner = self.last_diff[max(y, 0):min(y + h, H), max(x, 0):min(x + w, W)]
+        return motion_ratio(self.last_diff, b), float(inner.mean()) if inner.size else 0.0
 
     def __call__(self, frame, hints=None):
         """hints: takip destekli aday kutuları (orijinal koordinat), ör. onaylı izlerin Kalman tahmini. Kotaya
@@ -252,7 +274,8 @@ class Detector:
         crops = [crop_patch(src_img, b, c["pad_ratio"], c["min_size"], c["out_size"])[0] for b in cboxes]
         blob = to_blob(crops) if crops else np.zeros((0, 3, 64, 64), np.float32)
         t2 = time.perf_counter()
-        probs = self.clf(blob)
+        self.active_clf = self.cond_clf.get(self.gen.condition, self.clf) if self.gen.vis is not None else self.clf
+        probs = self.active_clf(blob)
         t3 = time.perf_counter()
         self.timings = {"aday": t1 - t0, "kırpma": t2 - t1, "cnn": t3 - t2, "toplam": t3 - t0, "n_aday": len(cands)}
         # koşula bağlı eşik: ör. gece algılanınca CNN'in daha emin olması istenir (enhance.night_threshold)
@@ -267,8 +290,14 @@ class Detector:
             dets = merge_detections(dets, self.merge_pad, self.cfg.get("merge", {}).get("max_area_ratio"),
                                     min_part=c["min_size"] / scale)
         gray = self.gen.debug.get("gray")
-        if self.motion_min is not None and dets and prev is not None and prev.shape == gray.shape:
-            diff = cv2.absdiff(gray, prev)
+        # son kare farkı (işleme ölçeğinde): melezde sabit nesne süzgeci de kullanır (box_activity)
+        self.last_diff = cv2.absdiff(gray, prev) if prev is not None and prev.shape == gray.shape else None
+        self.last_scale = scale
+        if self.motion_min is not None and dets and self.last_diff is not None:
+            diff = self.last_diff
             dets = [d for d in dets
                     if motion_ratio(diff, tuple(int(round(v * scale)) for v in d.box)) >= self.motion_min]
+        # sürü kuralı için (src/drone/hybrid.py:FlockFilter): son tespit sayısı ve drone olasılığı >= 0.5 aday sayısı
+        self.timings["n_det"] = len(dets)
+        self.timings["n_drone"] = int((np.asarray(probs)[:, self.drone_idx] >= 0.5).sum()) if len(boxes) else 0
         return dets, probs, boxes

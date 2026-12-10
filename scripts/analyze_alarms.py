@@ -85,7 +85,7 @@ def run_video(det, frames, set_name, video, writer):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--trk-videos", default="video03,video05,video13,video16,video19,video20")
     ap.add_argument("--trk-max-frames", type=int, default=400)
     ap.add_argument("--fbd-split", default="test", choices=["test", "train"],

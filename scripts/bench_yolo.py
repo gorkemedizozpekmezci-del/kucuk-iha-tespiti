@@ -30,7 +30,7 @@ from drone.datasets import dut_tracking  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n" / "weights" / "best.pt"))
+    ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"))
     ap.add_argument("--backend", default="torch", choices=["torch", "onnx"])
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--imgsz", type=int, default=640)

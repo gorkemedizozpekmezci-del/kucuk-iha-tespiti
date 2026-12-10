@@ -54,7 +54,7 @@ def draw(frame, cands, dets, conf, title):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--videos", default=str(ROOT / "data" / "raw" / "pexels" / "*.mp4"))
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
     ap.add_argument("--enhance", default="", help="auto | gece | sis | yagis | off (boş = ayar dosyasındaki gibi)")
     ap.add_argument("--threshold", type=float, default=0.5)

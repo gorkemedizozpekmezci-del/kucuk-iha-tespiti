@@ -18,3 +18,5 @@ yolo11n.pt
 *.pdf
 data/yolo_negatif/
 data/yolo_hava_negatif.yaml
+data/yolo_kus/
+data/yolo_hava_kus.yaml

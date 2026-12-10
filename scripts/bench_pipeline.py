@@ -25,7 +25,7 @@ from drone.detector import Detector  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--backend", default="torch", choices=["torch", "opencv", "ort"])
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--threads", type=int, default=4)

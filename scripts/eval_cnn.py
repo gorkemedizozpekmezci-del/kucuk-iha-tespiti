@@ -59,7 +59,7 @@ def time_per_crop(model, device, n=2000, bs=20):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--split", default="test")
     args = ap.parse_args()
     run = Path(args.run)

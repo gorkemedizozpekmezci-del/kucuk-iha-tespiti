@@ -91,7 +91,7 @@ def gallery(rows, path, per_row):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--per-row", type=int, default=6)
     ap.add_argument("--fbd-videos", type=int, default=40)
     ap.add_argument("--seed", type=int, default=0)

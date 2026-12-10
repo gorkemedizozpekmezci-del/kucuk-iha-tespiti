@@ -1,0 +1,23 @@
+# Dördüncü tur (hava4): üçüncü turun (hava3) yağmur / gece kırpıntıları, ama ikinci tur modelinden (models/cnn3mb_zor2)
+# başlayıp daha dengeli: hava kaynakları 0,3 ağırlıkla, daha düşük öğrenme hızı ve daha az epoch. Hava3 tüm kaynaklara
+# eşit ağırlık verdiği için temiz koşulda geriledi (takip 0,874 -> 0,839, Mendeley yanlış alarm 0,196 -> 0,502).
+
+classes: [drone, bird, background]
+model:
+  widths: [16, 32, 64, 64]
+  dropout: 0.3
+train:
+  init_from: models/cnn3mb_zor2
+  exclude_sources: [kus]
+  source_weights: {dut_hava3: 0.3, trk_hava3: 0.3}
+  epochs: 5
+  batch_size: 256
+  lr: 0.0001
+  weight_decay: 0.0001
+  class_weights: balanced
+  sampler: source_balanced
+  downscale_aug: true
+  weather_p: 0.3
+  early_stop_patience: 4
+  num_workers: 0
+  seed: 0

@@ -77,11 +77,22 @@ class Hybrid:
         self.ours = Ours(args)
         self.yolo = YoloDetector(args.weights, device=args.device)
         self.ours_only_min = args.ours_only_min
+        from drone.hybrid import FlockFilter, StaticFilter
+        st = getattr(args, "static_filter", "")
+        self.static = StaticFilter.from_spec(st)
+        fl = getattr(args, "flock", "")
+        self.flock = FlockFilter.from_spec(fl)
         self.name = (f"melez ({self.ours.name} + YOLO11n {Path(args.weights).parent.parent.name}"
-                     + (f", yalnız bizim tespitte olasılık ≥ {args.ours_only_min}" if args.ours_only_min else "") + ")")
+                     + (f", yalnız bizim tespitte olasılık ≥ {args.ours_only_min}" if args.ours_only_min else "")
+                     + (f", sabit nesne süzgeci {st}" if st else "")
+                     + (f", sürü kuralı {fl}" if fl else "") + ")")
 
     def reset(self):
         self.ours.reset()
+        if self.static is not None:
+            self.static.reset()
+        if self.flock is not None:
+            self.flock.reset()
 
     def condition(self):
         return self.ours.condition()
@@ -89,8 +100,14 @@ class Hybrid:
     def __call__(self, frame):
         from drone.hybrid import fuse, ours_only_threshold
         dets, cands = self.ours(frame)
-        oom = ours_only_threshold(self.ours_only_min, self.ours.det.gen.cam_moving)
-        return [(b, sc) for b, sc, _ in fuse(dets, self.yolo(frame), oom)], cands
+        moving = self.ours.det.gen.cam_moving
+        oom = ours_only_threshold(self.ours_only_min, moving)
+        fused = fuse(dets, self.yolo(frame), oom)
+        if self.static is not None:
+            fused = self.static(fused, moving, self.ours.det.box_activity)
+        if self.flock is not None:
+            fused = self.flock(fused, self.ours.det.timings)
+        return [(b, sc) for b, sc, _ in fused], cands
 
 
 class Yolo:
@@ -162,7 +179,7 @@ def run_condition(system, frames_by_video, kind, sev, seed):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--system", choices=["ours", "yolo", "hybrid"], default="ours")
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--config", default=str(ROOT / "configs" / "default.yaml"))
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--set", action="append", help="aday ayarı üzerine yaz: bolum.anahtar=deger")
@@ -171,8 +188,10 @@ def main():
     ap.add_argument("--night-threshold", type=float, default=None, help="gece algılanınca CNN eşiği")
     ap.add_argument("--enhance", default="", help="auto | gece | sis | yagis | off (boş = ayar dosyasındaki gibi)")
     ap.add_argument("--motion-min", type=float, default=0.75)
+    ap.add_argument("--flock", default="", help="melez: sürü kuralı, ör. det:4 ya da aday:5/5 (boş = kapalı)")
+    ap.add_argument("--static-filter", default="", help="melez: sabit nesne süzgeci pencere/en az görülme, ör. 25/5")
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n" / "weights" / "best.pt"))
+    ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"))
     ap.add_argument("--device", default="0")
     ap.add_argument("--videos", default="video03,video05,video13,video16,video19,video20")
     ap.add_argument("--max-frames", type=int, default=200)

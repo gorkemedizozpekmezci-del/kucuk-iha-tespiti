@@ -65,16 +65,17 @@ def eval_transform():
     return v2.Compose([v2.ToImage(), v2.ToDtype(torch.float32, scale=True), v2.Normalize(MEAN, STD)])
 
 
-def load_manifest(classes, root=CROPS_DIR):
+def load_manifest(classes, root=CROPS_DIR, exclude_sources=()):
+    """exclude_sources: eğitime alınmayacak kaynaklar (ör. ["kus"])."""
     m = pd.read_csv(root / "manifest.csv")
-    return m[m["label"].isin(classes)].reset_index(drop=True)
+    return m[m["label"].isin(classes) & ~m["source"].isin(list(exclude_sources))].reset_index(drop=True)
 
 
 class CropDataset(Dataset):
     """Bir bölümün kırpıntılarını RGB uint8 dizisi olarak belleğe alır (64x64x3 ~ 12 KB/örnek)."""
 
-    def __init__(self, split, classes, transform=None, root=CROPS_DIR, weather_p=0.0, seed=0):
-        m = load_manifest(classes, root)
+    def __init__(self, split, classes, transform=None, root=CROPS_DIR, weather_p=0.0, seed=0, exclude_sources=()):
+        m = load_manifest(classes, root, exclude_sources)
         self.meta = m[m["split"] == split].reset_index(drop=True)
         self.classes = list(classes)
         self.labels = np.array([self.classes.index(c) for c in self.meta["label"]], dtype=np.int64)
@@ -99,11 +100,16 @@ class CropDataset(Dataset):
     def class_counts(self):
         return np.bincount(self.labels, minlength=len(self.classes))
 
-    def source_balanced_weights(self):
+    def source_balanced_weights(self, source_weights=None):
         """Her (kaynak, sınıf) grubunun toplam ağırlığı eşit olacak örnek ağırlıkları.
 
         Örn. 667 Mendeley kuşu ile 6.755 FBD kuşu eğitimde eşit sıklıkta görülür.
+        source_weights: kaynak başına çarpan, ör. {dut_hava3: 0.3}: o kaynağın grupları diğerlerinin 0,3 katı sıklıkta
+        görülür (yapay hava kırpıntıları eğitime baskın gelip temiz koşuldaki başarıyı düşürmesin).
         """
         key = self.meta["source"] + "|" + self.meta["label"]
         counts = key.map(key.value_counts())
-        return (1.0 / counts).to_numpy(dtype=np.float64)
+        w = 1.0 / counts
+        if source_weights:
+            w = w * self.meta["source"].map(lambda s: float(source_weights.get(s, 1.0)))
+        return w.to_numpy(dtype=np.float64)

@@ -1,11 +1,14 @@
-"""Drone olmayan videolardan zor negatif (arka plan) kırpıntıları üret, manifest.csv'ye ekle (kaynak "yerel").
+"""Drone olmayan videolardan zor negatif kırpıntıları üret, manifest.csv'ye ekle (kaynak `--source`, varsayılan "yerel").
 
 Neden: CNN'in arka plan sınıfı yalnız dış mekân adaylarından (gökyüzü, bulut, bina, ağaç) oluşuyordu. Hiç görmediği
 bir sahnede (oda, yüz) küçük koyu lekeleri, ör. gözbebeğini, yüksek olasılıkla drone sanıyordu. Bu betik böyle
 videolarda tam tespit hattını (aday üretimi + hareket + CNN) çalıştırır ve her `--step` karede bir:
   - CNN'in drone olasılığı >= `--hard-thr` olan adaylardan en çok `--hard-per-frame` tanesini (zor negatif),
   - kalan adaylardan rastgele `--easy-per-frame` tanesini
-arka plan kırpıntısı olarak kaydeder. Videolarda drone olmadığı varsayılır (kaydı alan bunu sağlamalı).
+kırpıntı olarak kaydeder. Zor adayların etiketi `--hard-label` (varsayılan arka plan); kuş videolarında "bird"
+verilir, çünkü orada drone sanılan adaylar kuştur. Kolay adaylar her zaman arka plandır. Videolarda drone olmadığı
+varsayılır (kaydı alan / indiren bunu doğrulamalı). Her kaynak ayrı yönetilir: yeniden çalıştırmak yalnız aynı
+kaynağın eski kayıtlarını siler.
 
 Bölümleme video bazında: --train videoları eğitim; --val videoları doğrulama. --val verilmezse her eğitim videosunun
 son `--val-tail` kısmı (aradaki 2 sn atlanarak) doğrulamaya gider. Test videoları buraya verilmez; yanlış alarm
@@ -13,6 +16,7 @@ son `--val-tail` kısmı (aradaki 2 sn atlanarak) doğrulamaya gider. Test video
 
 Örnek:
   python scripts/make_negative_crops.py --train data/raw/negatif/oda_1.mp4 --val data/raw/negatif/oda_2.mp4
+  python scripts/make_negative_crops.py --source kus --hard-label bird --run models/cnn3mb_negatif          --train data/raw/negatif_web/kus_suru_4044339.mp4 data/raw/negatif_web/kus_guvercin_4457022.mp4
 """
 import argparse
 import csv
@@ -31,10 +35,10 @@ from drone.detector import Detector  # noqa: E402
 from drone.evaluate import size_bin  # noqa: E402
 
 FIELDS = ["path", "split", "label", "source", "image", "x", "y", "w", "h", "size_bin", "background"]
-SOURCE = "yerel"
 
 
 def mine(det, video, plan_split, args, rng, out, ccfg):
+    src = args.source
     """plan_split(i, n) -> bölüm adı ya da None (atla)."""
     cap = cv2.VideoCapture(str(video))
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -63,10 +67,11 @@ def mine(det, video, plan_split, args, rng, out, ccfg):
                 if b[2] <= 0 or b[3] <= 0:
                     continue
                 patch, _ = crop_patch(frame, b, ccfg["pad_ratio"], ccfg["min_size"], ccfg["out_size"])
-                rel = Path(split) / "background" / f"{SOURCE}_{stem}_{i:06d}_{j}{'z' if kind == 'zor' else 'k'}.png"
+                label = args.hard_label if kind == "zor" else "background"
+                rel = Path(split) / label / f"{src}_{stem}_{i:06d}_{j}{'z' if kind == 'zor' else 'k'}.png"
                 (out / rel).parent.mkdir(parents=True, exist_ok=True)
                 cv2.imwrite(str(out / rel), patch)
-                rows.append(dict(path=rel.as_posix(), split=split, label="background", source=SOURCE,
+                rows.append(dict(path=rel.as_posix(), split=split, label=label, source=src,
                                  image=f"{stem}_{i:06d}", x=b[0], y=b[1], w=b[2], h=b[3], size_bin=size_bin(b),
                                  background=""))
                 stats[kind] += 1
@@ -87,6 +92,8 @@ def main():
     ap.add_argument("--config", default=str(ROOT / "configs" / "tum_hava.yaml"))
     ap.add_argument("--out", default=str(ROOT / "data" / "crops"))
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--source", default="yerel", help="manifest'teki kaynak adı (yerel: oda kayıtları)")
+    ap.add_argument("--hard-label", default="background", choices=["background", "bird"])
     args = ap.parse_args()
 
     cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
@@ -94,13 +101,13 @@ def main():
     rng = random.Random(args.seed)
     out = Path(args.out)
     manifest = out / "manifest.csv"
-    backup = out / "manifest_yerelsiz.csv"
-    if not backup.exists():  # ilk çalıştırmada yerel kayıt eklenmemiş manifest'i sakla
+    backup = out / f"manifest_{args.source}siz.csv"
+    if not backup.exists():  # ilk çalıştırmada bu kaynak eklenmemiş manifest'i sakla
         shutil.copy(manifest, backup)
     with open(manifest, newline="", encoding="utf-8") as f:
-        rows = [r for r in csv.DictReader(f) if r["source"] != SOURCE]  # önceki yerel kayıtları at
+        rows = [r for r in csv.DictReader(f) if r["source"] != args.source]  # bu kaynağın önceki kayıtlarını at
 
-    for old in out.glob(f"*/background/{SOURCE}_*.png"):
+    for old in out.glob(f"*/*/{args.source}_*.png"):
         old.unlink()
 
     fps_gap = 50  # ~2 sn: eğitim ve doğrulama kareleri birbirine çok benzemesin
@@ -122,8 +129,8 @@ def main():
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(rows)
-    yer = [r for r in rows if r["source"] == SOURCE]
-    print(f"yerel kırpıntı: eğitim {sum(r['split'] == 'train' for r in yer)}, "
+    yer = [r for r in rows if r["source"] == args.source]
+    print(f"{args.source} kırpıntı: eğitim {sum(r['split'] == 'train' for r in yer)}, "
           f"doğrulama {sum(r['split'] == 'val' for r in yer)}; manifest {len(rows)} satır")
 
 

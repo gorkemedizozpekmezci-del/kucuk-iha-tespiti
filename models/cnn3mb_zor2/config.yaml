@@ -1,0 +1,26 @@
+classes:
+- drone
+- bird
+- background
+model:
+  dropout: 0.3
+  widths:
+  - 16
+  - 32
+  - 64
+  - 64
+train:
+  batch_size: 256
+  class_weights: balanced
+  downscale_aug: true
+  early_stop_patience: 4
+  epochs: 8
+  exclude_sources:
+  - kus
+  init_from: runs/cnn3mb_zor
+  lr: 0.0002
+  num_workers: 0
+  sampler: source_balanced
+  seed: 0
+  weather_p: 0.3
+  weight_decay: 0.0001

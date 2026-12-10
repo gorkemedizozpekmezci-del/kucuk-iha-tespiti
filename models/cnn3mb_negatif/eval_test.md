@@ -1,4 +1,4 @@
-# CNN değerlendirmesi: cnn3mb_tumhava_neg (epoch 4), bölüm: test, 13411 kırpıntı
+# CNN değerlendirmesi: cnn3mb_negatif (epoch 4), bölüm: test, 13411 kırpıntı
 
 ## Karışıklık matrisi (satır = gerçek, sütun = tahmin)
 
@@ -44,7 +44,7 @@ Doğruluk: 0.9157
 ## Hız ve boyut
 
 - Model boyutu: 0.59 MB
-- CUDA: kare başına 20 aday için 4.14 ms
-- CPU (4 iş parçacığı): kare başına 20 aday için 58.54 ms
+- CUDA: kare başına 20 aday için 1.09 ms
+- CPU (4 iş parçacığı): kare başına 20 aday için 8.67 ms
 
 En emin 48 yanlış: errors_test.png (etiket: gerçek>tahmin olasılık)

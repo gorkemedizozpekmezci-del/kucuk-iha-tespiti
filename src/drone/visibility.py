@@ -114,6 +114,14 @@ class Visibility:
         if kosul == "gece" and self.cfg.get("night_fix", False):
             out = cv2.medianBlur(out, 5)
             out = cv2.createCLAHE(self.cfg["clahe_clip"], (8, 8)).apply(out)
+        elif kosul == "gece" and self.cfg.get("night_denoise"):
+            # gece: yalnız gürültü azaltma (CLAHE yok). Karanlıkta sensör gürültüsü kare farkını bastırıp bina önündeki
+            # drone'u aday listesinden düşürüyor; Gauss / medyan filtresi gürültünün standart sapmasını küçültür (Ders 7-8)
+            # Ölçüm: ayar videolarında (09, 11, 14) gauss:5 yoğun gecede tespiti %13 -> %33 yaptı, ama test videolarında
+            # yoğun gece duyarlılığı düştü (0,631 -> 0,565; aday yakalama 0,707 -> 0,647). Bu yüzden varsayılan olarak kapalıdır.
+            kind, k = str(self.cfg["night_denoise"]).split(":") if ":" in str(self.cfg["night_denoise"])                 else ("gauss", self.cfg["night_denoise"])
+            k = int(k) | 1
+            out = cv2.medianBlur(out, k) if kind == "median" else cv2.GaussianBlur(out, (k, k), 0)
         elif kosul == "sis" and self.cfg.get("fog_fix", False):
             out = cv2.createCLAHE(self.cfg["clahe_clip"], (8, 8)).apply(out)
         elif kosul == "yagis":

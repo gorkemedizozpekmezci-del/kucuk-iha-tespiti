@@ -91,18 +91,21 @@ def main():
     classes = cfg["classes"]
     t0 = time.time()
     ds_tr = CropDataset("train", classes, train_transform(downscale=tcfg.get("downscale_aug", False)),
-                        weather_p=tcfg.get("weather_p", 0.0), seed=tcfg["seed"])
-    ds_va = CropDataset("val", classes, eval_transform())
+                        weather_p=tcfg.get("weather_p", 0.0), seed=tcfg["seed"],
+                        exclude_sources=tcfg.get("exclude_sources", ()))
+    ds_va = CropDataset("val", classes, eval_transform(), exclude_sources=tcfg.get("exclude_sources", ()))
     print(f"veri yüklendi ({time.time() - t0:.0f} sn) | train {dict(zip(classes, ds_tr.class_counts()))} "
           f"| val {dict(zip(classes, ds_va.class_counts()))}")
 
     kw = dict(batch_size=tcfg["batch_size"], num_workers=tcfg["num_workers"], pin_memory=device == "cuda")
     if tcfg.get("sampler") == "source_balanced":
         # her (kaynak, sınıf) grubu eşit sıklıkta; epoch boyu veri seti boyu kadar, iadeli örnekleme
-        w = torch.as_tensor(ds_tr.source_balanced_weights())
+        sw = tcfg.get("source_weights") or {}
+        w = torch.as_tensor(ds_tr.source_balanced_weights(sw))
         sampler = torch.utils.data.WeightedRandomSampler(w, num_samples=len(ds_tr), replacement=True)
         dl_tr = DataLoader(ds_tr, sampler=sampler, drop_last=True, **kw)
-        print("örnekleme: kaynak dengeli (her kaynak-sınıf grubu eşit sıklıkta)")
+        print("örnekleme: kaynak dengeli (her kaynak-sınıf grubu eşit sıklıkta)"
+              + (f", kaynak çarpanları {sw}" if sw else ""))
     else:
         dl_tr = DataLoader(ds_tr, shuffle=True, drop_last=True, **kw)
     dl_va = DataLoader(ds_va, shuffle=False, **kw)

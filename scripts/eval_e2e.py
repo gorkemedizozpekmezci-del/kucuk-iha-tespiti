@@ -87,20 +87,34 @@ class YoloSystem:
 class HybridSystem:
     """Melez: bizim sistem + YOLO11n (src/drone/hybrid.py:fuse)."""
 
-    def __init__(self, ours, weights, conf, device, ours_only_min=None):
-        from drone.hybrid import YoloDetector
+    def __init__(self, ours, weights, conf, device, ours_only_min=None, static="", flock=""):
+        from drone.hybrid import FlockFilter, StaticFilter, YoloDetector
         self.ours, self.yolo, self.ours_only_min = ours, YoloDetector(weights, conf, device), ours_only_min
+        self.static = StaticFilter.from_spec(static)
+        self.flock = FlockFilter.from_spec(flock)
         self.name = (f"melez ({ours.name} + YOLO {Path(weights).parent.parent.name}, conf {conf}"
-                     + (f", yalnız bizim tespitte olasılık ≥ {ours_only_min}" if ours_only_min else "") + ")")
+                     + (f", yalnız bizim tespitte olasılık ≥ {ours_only_min}" if ours_only_min else "")
+                     + (f", sabit nesne süzgeci {static}" if static else "")
+                     + (f", sürü kuralı {flock}" if flock else "") + ")")
 
     def reset(self):
         self.ours.reset()
+        if self.static is not None:
+            self.static.reset()
+        if self.flock is not None:
+            self.flock.reset()
 
     def __call__(self, frame):
         from drone.hybrid import fuse, ours_only_threshold
         ours = self.ours(frame)
-        oom = ours_only_threshold(self.ours_only_min, getattr(self.ours.det.gen, "cam_moving", False))
-        return [(b, s) for b, s, _ in fuse(ours, self.yolo(frame), oom)]
+        moving = getattr(self.ours.det.gen, "cam_moving", False)
+        oom = ours_only_threshold(self.ours_only_min, moving)
+        fused = fuse(ours, self.yolo(frame), oom)
+        if self.static is not None:
+            fused = self.static(fused, moving, self.ours.det.box_activity)
+        if self.flock is not None:
+            fused = self.flock(fused, self.ours.det.timings)
+        return [(b, s) for b, s, _ in fused]
 
 
 class Temporal:
@@ -231,13 +245,13 @@ def eval_mendeley(system):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--system", choices=["ours", "yolo", "hybrid"], required=True)
-    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb"))
+    ap.add_argument("--run", default=str(ROOT / "models" / "cnn3mb_zor2"))
     ap.add_argument("--backend", default="opencv")
     ap.add_argument("--threshold", type=float, default=0.5, help="bizim sistem: drone olasılık eşiği")
     ap.add_argument("--merge-pad", type=float, default=0.5, help="bizim sistem: yakın tespitleri birleştirme payı (<0 = kapalı)")
     ap.add_argument("--motion-min", type=float, default=-1,
                     help="bizim sistem: videoda hareket oranı eşiği (<0 = kapalı)")
-    ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n" / "weights" / "best.pt"))
+    ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"))
     ap.add_argument("--conf", type=float, default=0.25, help="YOLO güven eşiği")
     ap.add_argument("--device", default="0", help="YOLO doğruluk ölçümünde cihaz (0 = GPU, cpu)")
     ap.add_argument("--threads", type=int, default=4)
@@ -249,6 +263,8 @@ def main():
                     help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı")
     ap.add_argument("--config", default="", help="bizim sistem: ayar dosyası (boş = configs/default.yaml)")
     ap.add_argument("--set", action="append", default=[], help="bizim sistem: aday ayarı üzerine yaz, bolum.anahtar=deger")
+    ap.add_argument("--flock", default="", help="melez: sürü kuralı, ör. det:4 ya da aday:5/5 (boş = kapalı)")
+    ap.add_argument("--static-filter", default="", help="melez: sabit nesne süzgeci pencere/en az görülme, ör. 25/5 (boş = kapalı)")
     ap.add_argument("--temporal", default="", help="zamansal doğrulama k/n, ör. 3/5 (yalnız video kümelerine uygulanır)")
     ap.add_argument("--trk-videos", default="video03,video05,video13,video16,video19,video20")
     ap.add_argument("--trk-max-frames", type=int, default=400)
@@ -259,7 +275,8 @@ def main():
                             None if args.merge_pad < 0 else args.merge_pad,
                             None if args.motion_min < 0 else args.motion_min, args.set, args.config)
         if args.system == "hybrid":
-            system = HybridSystem(system, args.weights, args.conf, args.device, args.ours_only_min)
+            system = HybridSystem(system, args.weights, args.conf, args.device, args.ours_only_min, args.static_filter,
+                                  args.flock)
     else:
         system = YoloSystem(args.weights, args.conf, args.device)
     video_system = system

@@ -1,0 +1,26 @@
+# Kuş ince ayarı, ikinci deneme (kus2): kalan yanlış alarm kaynağı ölçüldü: kuş sürüsü test videolarında melezin onaylı
+# yanlış alarmlarının %88'i bizim CNN'den geliyordu (YOLO %5). İlk deneme (runs/arsiv/cnn3mb_kus) eski modelden
+# (cnn3mb_negatif) başlayıp kuş kırpıntılarını tam ağırlıkla vermişti; FBD'de drone yanlış alarmı 9,2/dk'ya çıktı.
+# Burada: en iyi modelden (models/cnn3mb_zor2) başlanır; kuş kırpıntıları zor2'nin kendi hatalarından yeniden toplanır
+# (scripts/make_negative_crops.py --source kus2 --hard-label bird --run models/cnn3mb_zor2, yalnız iki eğitim kuş
+# videosu; test kuş videoları eğitime girmez); kaynak 0,3 ağırlıkla, düşük öğrenme hızı, az epoch.
+
+classes: [drone, bird, background]
+model:
+  widths: [16, 32, 64, 64]
+  dropout: 0.3
+train:
+  init_from: models/cnn3mb_zor2
+  exclude_sources: [kus, dut_hava3, trk_hava3]
+  source_weights: {kus2: 0.3}
+  epochs: 5
+  batch_size: 256
+  lr: 0.0001
+  weight_decay: 0.0001
+  class_weights: balanced
+  sampler: source_balanced
+  downscale_aug: true
+  weather_p: 0.3
+  early_stop_patience: 4
+  num_workers: 0
+  seed: 0
