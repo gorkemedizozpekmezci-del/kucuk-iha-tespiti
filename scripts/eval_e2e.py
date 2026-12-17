@@ -87,15 +87,25 @@ class YoloSystem:
 class HybridSystem:
     """Melez: bizim sistem + YOLO11n (src/drone/hybrid.py:fuse)."""
 
-    def __init__(self, ours, weights, conf, device, ours_only_min=None, static="", flock=""):
-        from drone.hybrid import FlockFilter, StaticFilter, YoloDetector
-        self.ours, self.yolo, self.ours_only_min = ours, YoloDetector(weights, conf, device), ours_only_min
+    def __init__(self, ours, weights, conf, device, ours_only_min=None, static="", flock="", night="", imgsz=640, cond_spec="", bird_margin=None, max_area=None, yolo2=""):
+        from drone.hybrid import ConditionYolo, DualYolo, FlockFilter, NightMoverFilter, StaticFilter, YoloDetector
+        self.ours, self.ours_only_min = ours, ours_only_min
+        self.yolo = (ConditionYolo(weights, cond_spec, conf, device, imgsz) if cond_spec
+                     else YoloDetector(weights, conf, device, imgsz, bird_margin, max_area))
+        self.yolo = DualYolo.from_spec(self.yolo, yolo2, device)  # kutu sınırı yalnız birinci (1280) modelde
         self.static = StaticFilter.from_spec(static)
         self.flock = FlockFilter.from_spec(flock)
+        self.night = NightMoverFilter.from_spec(night)
         self.name = (f"melez ({ours.name} + YOLO {Path(weights).parent.parent.name}, conf {conf}"
+                     + (f", giriş {imgsz} px" if imgsz != 640 else "")
+                     + (f", koşula göre YOLO {cond_spec}" if cond_spec else "")
+                     + (f", kuş bastırma {bird_margin}" if bird_margin is not None else "")
+                     + (f", en büyük kutu alanı {max_area}" if max_area is not None else "")
+                     + (f", ikinci YOLO {yolo2}" if yolo2 else "")
                      + (f", yalnız bizim tespitte olasılık ≥ {ours_only_min}" if ours_only_min else "")
                      + (f", sabit nesne süzgeci {static}" if static else "")
-                     + (f", sürü kuralı {flock}" if flock else "") + ")")
+                     + (f", sürü kuralı {flock}" if flock else "")
+                     + (f", gece hareketli {night}" if night else "") + ")")
 
     def reset(self):
         self.ours.reset()
@@ -103,15 +113,20 @@ class HybridSystem:
             self.static.reset()
         if self.flock is not None:
             self.flock.reset()
+        if self.night is not None:
+            self.night.reset()
 
     def __call__(self, frame):
         from drone.hybrid import fuse, ours_only_threshold
         ours = self.ours(frame)
         moving = getattr(self.ours.det.gen, "cam_moving", False)
         oom = ours_only_threshold(self.ours_only_min, moving)
-        fused = fuse(ours, self.yolo(frame), oom)
+        gen = self.ours.det.gen
+        fused = fuse(ours, self.yolo(frame, gen.condition if gen.vis is not None else None), oom)
         if self.static is not None:
             fused = self.static(fused, moving, self.ours.det.box_activity)
+        if self.night is not None:
+            fused = self.night(fused, getattr(self.ours.det, "weak_dets", []), oom, moving)
         if self.flock is not None:
             fused = self.flock(fused, self.ours.det.timings)
         return [(b, s) for b, s, _ in fused]
@@ -240,6 +255,38 @@ def eval_mendeley(system):
                    bird_alarm_rate=bird_alarm_objs / max(bird_objs, 1))
 
 
+def eval_antiuav(system, max_videos):
+    """Anti-UAV RGB test videoları (scripts/make_antiuav_e2e.py): gece ve gündüz ayrı ölçülür."""
+    meters = {"gece": Meter(), "gunduz": Meter()}
+    dirs = sorted((ROOT / "data" / "e2e_antiuav").glob("*_*"))
+    if max_videos:
+        dirs = dirs[:max_videos]
+    for d in dirs:
+        labels = json.loads((d / "labels.json").read_text())
+        m = meters[d.name.split("_", 1)[0]]
+        system.reset()
+        for i, gts in enumerate(labels):
+            m.update([(x1, y1, x2 - x1, y2 - y1) for x1, y1, x2, y2 in gts], system(cv2.imread(str(d / f"{i:05d}.jpg"))))
+    return meters
+
+
+def eval_fred(system):
+    """FRED kanonik test dizileri (data/yolo_gercek/images/test_fred): bağımsız görüntüler, koşula göre."""
+    meters = defaultdict(Meter)
+    for img in sorted((ROOT / "data" / "yolo_gercek" / "images" / "test_fred").glob("*.jpg")):
+        im = cv2.imread(str(img))
+        h, w = im.shape[:2]
+        lab = ROOT / "data" / "yolo_gercek" / "labels" / "test_fred" / (img.stem + ".txt")
+        gts = []
+        for line in lab.read_text().splitlines():
+            if line.strip():
+                _, x, y, bw, bh = map(float, line.split())
+                gts.append(((x - bw / 2) * w, (y - bh / 2) * h, bw * w, bh * h))
+        system.reset()
+        meters[img.stem.split("_")[1]].update(gts, system(im))
+    return meters
+
+
 # ------------------------------------------------------------------ ana
 
 def main():
@@ -253,17 +300,25 @@ def main():
                     help="bizim sistem: videoda hareket oranı eşiği (<0 = kapalı)")
     ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"))
     ap.add_argument("--conf", type=float, default=0.25, help="YOLO güven eşiği")
+    ap.add_argument("--yolo-imgsz", type=int, default=640, help="YOLO giriş boyutu (piksel, uzun kenar)")
+    ap.add_argument("--bird-margin", type=float, default=None,
+                    help="melez: aynı nesnede kuş güveni ≥ drone güveni - pay ise drone kutusunu at (boş = kapalı)")
+    ap.add_argument("--yolo-cond", default="", help="melez: koşula göre YOLO ağırlığı, ör. yagis=yol,sis=yol (boş = kapalı)")
+    ap.add_argument("--yolo2", default="", help="melez: ikinci YOLO, ağırlık:giriş:güven (boş = yok)")
+    ap.add_argument("--max-area", type=float, default=None,
+                    help="melez: kare alanına oranı bunu aşan YOLO drone kutularını at, ör. 0.2 (boş = kapalı)")
     ap.add_argument("--device", default="0", help="YOLO doğruluk ölçümünde cihaz (0 = GPU, cpu)")
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--sets", nargs="+", default=["dut", "fbd", "mendeley"])
+    ap.add_argument("--sets", nargs="+", default=["dut", "fbd", "mendeley"], help="dut fbd mendeley trk antiuav fred")
     ap.add_argument("--limit", type=int, default=0, help="dut: en fazla bu kadar görüntü")
-    ap.add_argument("--max-videos", type=int, default=0, help="fbd: en fazla bu kadar video")
+    ap.add_argument("--max-videos", type=int, default=0, help="fbd, antiuav: en fazla bu kadar video")
     ap.add_argument("--tag", default="")
     ap.add_argument("--ours-only-min", type=float, default=None,
                     help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı")
     ap.add_argument("--config", default="", help="bizim sistem: ayar dosyası (boş = configs/default.yaml)")
     ap.add_argument("--set", action="append", default=[], help="bizim sistem: aday ayarı üzerine yaz, bolum.anahtar=deger")
     ap.add_argument("--flock", default="", help="melez: sürü kuralı, ör. det:4 ya da aday:5/5 (boş = kapalı)")
+    ap.add_argument("--night-mover", default="", help="melez: gece yer değiştiren zayıf tespitler, ör. 25/5 (boş = kapalı)")
     ap.add_argument("--static-filter", default="", help="melez: sabit nesne süzgeci pencere/en az görülme, ör. 25/5 (boş = kapalı)")
     ap.add_argument("--temporal", default="", help="zamansal doğrulama k/n, ör. 3/5 (yalnız video kümelerine uygulanır)")
     ap.add_argument("--trk-videos", default="video03,video05,video13,video16,video19,video20")
@@ -276,9 +331,9 @@ def main():
                             None if args.motion_min < 0 else args.motion_min, args.set, args.config)
         if args.system == "hybrid":
             system = HybridSystem(system, args.weights, args.conf, args.device, args.ours_only_min, args.static_filter,
-                                  args.flock)
+                                  args.flock, args.night_mover, args.yolo_imgsz, args.yolo_cond, args.bird_margin, args.max_area, args.yolo2)
     else:
-        system = YoloSystem(args.weights, args.conf, args.device)
+        system = YoloSystem(args.weights, args.conf, args.device, args.yolo_imgsz)
     video_system = system
     if args.temporal:
         k, n = (int(v) for v in args.temporal.split("/"))
@@ -313,6 +368,16 @@ def main():
                   f"- Toplam drone yanlış alarmı: {f['alarms']} (**{f['alarms_per_min']:.1f} / dk**)",
                   f"- Kuş kaynaklı (tespit bir kuşla eşleşiyor): {f['bird_alarms']} (**{f['bird_alarms_per_min']:.1f} / dk**)", ""]
         result["fbd"] = f
+    if "antiuav" in args.sets:
+        result["antiuav"] = {}
+        for k, m in eval_antiuav(video_system, args.max_videos).items():
+            recall_table(f"Anti-UAV RGB test videoları, {k} (video başına ilk 120 kare)", m)
+            result["antiuav"][k] = dict(recall=m.recall_rows(), fp_per_frame=m.fp / max(m.frames, 1), frames=m.frames)
+    if "fred" in args.sets:
+        result["fred"] = {}
+        for k, m in sorted(eval_fred(system).items()):
+            recall_table(f"FRED test, {k} (bağımsız görüntüler)", m)
+            result["fred"][k] = dict(recall=m.recall_rows(), fp_per_image=m.fp / max(m.frames, 1), frames=m.frames)
     lines.append(f"Süre: {time.time() - t0:.0f} sn")
 
     out = ROOT / "outputs" / "e2e"

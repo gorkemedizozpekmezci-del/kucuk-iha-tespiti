@@ -91,6 +91,56 @@ class StaticFilter:
         return out
 
 
+class NightMoverFilter:
+    """Gece yer değiştiren zayıf tespitler: gece algılanınca CNN eşiği 0.9'a çıkar (enhance.night_threshold), arada kalan
+    (0.5 <= p < 0.9) bizim tespitler Detector.weak_dets'te tutulur. Bunlardan YOLO11n'nin ya da başka bir tespitin
+    örtüşmediği, olasılığı yalnız-bizim eşiğini (ours_only_min) geçen ve son `window` karede aynı yerde `min_hits`
+    kezden az görülenler "bizim" tespiti olarak eklenir.
+
+    Neden: zor negatiflerle eğitilen CNN (cnn3mb_zor2) gecede drone'lara daha düşük olasılık veriyor; gece eşiği önceki
+    CNN için seçilmişti. Eşiği düşürmek ayar videolarında (09, 10, 11, 12, 14, 15, 17, 18; yapay gece) orta gecede
+    karmaşık arka plan duyarlılığını 0.765 -> 0.822 yaptı ama yanlış alarmı 0.18 -> 0.41'e çıkardı: aradaki yanlış
+    alarmların çoğu kıpırdamayan ışıklar ve gürültü lekeleri (847 kutunun 399'u son 25 karenin 20'sinden çoğunda aynı
+    yerde), drone'lar ise yer değiştiriyor (110 kutunun 63'ü 5 kezden az). Sabit nesne süzgeciyle aynı 25/5 ölçütüyle
+    zamansal 3/5 sonrası orta gecede karmaşık duyarlılık 0.705 -> 0.759, yanlış alarm 0.131 -> 0.138 (benzetim).
+    Kamera hareket ederken kapalıdır (yalnız-bizim tespitler zaten alınmaz).
+    """
+
+    def __init__(self, window=25, min_hits=5, shift=0.25, min_px=3.0):
+        self.window, self.min_hits, self.shift, self.min_px = window, min_hits, shift, min_px
+        self.hist = []
+        self.added = 0
+
+    @classmethod
+    def from_spec(cls, spec):
+        """"pencere/en az görülme", ör. "25/5"; boş -> None (kapalı)."""
+        return cls(*map(int, spec.split("/"))) if spec else None
+
+    def reset(self):
+        self.hist = []
+
+    def __call__(self, fused, weak, ours_only_min, camera_moving=False):
+        """fused: [(kutu, puan, kaynak)]; weak: Detector.weak_dets."""
+        if camera_moving:
+            self.hist = []
+            return fused
+        out = list(fused)
+        cur = [(b[0] + b[2] / 2, b[1] + b[3] / 2) for b, _, _ in fused]
+        for d in weak:
+            b = tuple(d.box)
+            cx, cy = b[0] + b[2] / 2, b[1] + b[3] / 2
+            cur.append((cx, cy))
+            if d.prob < (ours_only_min or 0) or any(is_hit(fb, [b]) for fb, _, _ in fused):
+                continue
+            r = max(self.min_px, self.shift * max(b[2], b[3]))
+            hits = sum(any(abs(cx - x) <= r and abs(cy - y) <= r for x, y in fr) for fr in self.hist)
+            if hits < self.min_hits:
+                out.append((b, d.prob, "bizim"))
+                self.added += 1
+        self.hist = (self.hist + [cur])[-self.window:]
+        return out
+
+
 class FlockFilter:
     """Sürü kuralı: bir karede çok sayıda drone benzeri nesne varsa sahne kuş sürüsü sayılır ve yalnız bizim sistemin
     bulduğu (YOLO11n'nin doğrulamadığı) tespitler düşürülür; YOLO'nun ve ikisinin bulduğu tespitlere dokunulmaz.
@@ -134,10 +184,24 @@ class FlockFilter:
         return out
 
 
-class YoloDetector:
-    """Ultralytics YOLO11n sarmalayıcısı: yalnız drone sınıfının kutularını (x, y, w, h) ve güvenini döndürür."""
+def suppress_birds(drones, birds, margin=None):
+    """YOLO11n'nin drone kutularından, aynı nesneye (gevşek eşleşme) güveni drone güveninden en çok `margin` düşük
+    ya da daha yüksek bir kuş kutusu da verilmiş olanları atar. drones, birds: [(kutu, güven)]; margin None = kapalı.
+    Model iki sınıfı ayrı ayrı bastırdığı (sınıfa duyarlı NMS) için bir kuş hem kuş hem drone kutusu alabiliyor."""
+    if margin is None or not birds:
+        return drones
+    return [(b, s) for b, s in drones if not any(bs >= s - margin and is_hit(bb, [b]) for bb, bs in birds)]
 
-    def __init__(self, weights, conf=0.25, device=None, imgsz=640):
+
+class YoloDetector:
+    """Ultralytics YOLO11n sarmalayıcısı: yalnız drone sınıfının kutularını (x, y, w, h) ve güvenini döndürür.
+
+    bird_margin: suppress_birds eşiği (None = kapalı). Son karenin kuş kutuları `last_birds` içinde kalır.
+    max_area: drone kutusunun kare alanına oranı için üst sınır (None = kapalı). 1280 girişte model, dikey çekilmiş
+    bir videoda kareyi dolduran ağaç dallarına karenin dörtte biri büyüklüğünde "drone" kutusu verdi; yakın çekim drone
+    dışında bu boyutta bir hedef beklenmez."""
+
+    def __init__(self, weights, conf=0.25, device=None, imgsz=640, bird_margin=None, max_area=None):
         import os
 
         import cv2
@@ -150,12 +214,83 @@ class YoloDetector:
         self.conf, self.device, self.imgsz = conf, device, imgsz
         names = self.model.names
         self.drone_cls = next((k for k, v in names.items() if v == "drone"), 0)
+        self.bird_cls = next((k for k, v in names.items() if v == "bird"), None)
+        self.bird_margin, self.last_birds = bird_margin, []
+        self.max_area = max_area
 
-    def __call__(self, frame):
+    def __call__(self, frame, condition=None):
         r = self.model.predict(frame, imgsz=self.imgsz, conf=self.conf, device=self.device, verbose=False)[0]
-        out = []
+        out, birds = [], []
+        amax = None if self.max_area is None else self.max_area * frame.shape[0] * frame.shape[1]
         for (x1, y1, x2, y2), c, s in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.cls.cpu().numpy(),
                                           r.boxes.conf.cpu().numpy()):
+            box = ((int(x1), int(y1), int(x2 - x1), int(y2 - y1)), float(s))
             if int(c) == self.drone_cls:
-                out.append(((int(x1), int(y1), int(x2 - x1), int(y2 - y1)), float(s)))
+                if amax is None or box[0][2] * box[0][3] <= amax:
+                    out.append(box)
+            elif self.bird_cls is not None and int(c) == self.bird_cls:
+                birds.append(box)
+        self.last_birds = birds
+        return suppress_birds(out, birds, self.bird_margin)
+
+
+class ConditionYolo:
+    """Görüş koşuluna göre YOLO11n ağırlığı seçer (src/drone/visibility.py: normal / gece / sis / yagis).
+
+    Gerçek görüntülerle eğitilen model (yolo11n_gercek) gerçek gece ve gündüz videolarında çok daha iyi, benzetimli
+    kötü havayla eğitilen model (yolo11n_hava_kus) ise yağmur / kar benzetiminde ve karmaşık arka planda daha iyi
+    çıktı; bu sınıf ikisini koşula göre değiştirir. spec: "yagis=yol,sis=yol" (yazılmayan koşullar varsayılanı kullanır).
+    Koşul algılama kapalıyken (condition None) hep varsayılan model çalışır."""
+
+    def __init__(self, default_weights, spec, conf=0.25, device=None, imgsz=640):
+        self.default = YoloDetector(default_weights, conf, device, imgsz)
+        loaded, self.by_cond = {}, {}
+        for part in filter(None, (p.strip() for p in spec.split(","))):
+            cond, w = part.split("=", 1)
+            if w not in loaded:
+                loaded[w] = YoloDetector(w, conf, device, imgsz)
+            self.by_cond[cond.strip()] = loaded[w]
+
+    def __call__(self, frame, condition=None):
+        """condition: o karede algılanan görüş koşulu (None = algılama kapalı)."""
+        return self.by_cond.get(condition, self.default)(frame)
+
+
+def merge_yolo(first, second):
+    """İki YOLO çıktısını birleştirir: aynı nesneye (is_hit) verilen kutulardan puanı yüksek olan kalır."""
+    out = list(first)
+    for b, s in second:
+        for i, (ob, os_) in enumerate(out):
+            if is_hit(ob, [b]) or is_hit(b, [ob]):
+                if s > os_:
+                    out[i] = (b, s)
+                break
+        else:
+            out.append((b, s))
+    return out
+
+
+class DualYolo:
+    """İki YOLO11n'yi birlikte çalıştırır, drone kutularını merge_yolo ile birleştirir.
+
+    1280 piksel girişte ince ayarlanan model benzetimli kötü havada ve karmaşık arka planda, 640 piksel model ise gerçek
+    gecede, FRED'in çok küçük drone'larında ve yakın çekimde daha iyiydi; ikisinin bulduklarının birleşimi alınır.
+    Bedel: iki çıkarım (RTX 4060'ta kare başına ~35 + ~44 ms) ve iki modelin yanlış alarmlarının toplamı."""
+
+    def __init__(self, first, second):
+        self.first, self.second = first, second
+        self.last_birds = []
+
+    @classmethod
+    def from_spec(cls, first, spec, device=None, max_area=None):
+        """spec: "ağırlık:giriş:güven", ör. runs/yolo/yolo11n_gercek/weights/best.pt:640:0.25 (boş = yalnız first)."""
+        if not spec:
+            return first
+        w, imgsz, conf = spec.rsplit(":", 2)
+        return cls(first, YoloDetector(w, float(conf), device, int(imgsz), max_area=max_area))
+
+    def __call__(self, frame, condition=None):
+        out = merge_yolo(self.first(frame, condition), self.second(frame, condition))
+        self.last_birds = list(getattr(self.first, "last_birds", [])) + list(getattr(self.second, "last_birds", []))
         return out
+

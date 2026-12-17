@@ -76,13 +76,18 @@ def mendeley_items(step):
 
 
 def fbd_items(step, max_videos):
-    for fsplit, split in (("train", "train"), ("val", "val")):
-        vids = fbd_videos(fsplit)
-        if max_videos:
-            vids = vids[:: max(1, len(vids) // max_videos)][:max_videos]
-        for v in vids:
-            for i, frame, birds in fbd_frames(v, fsplit, step=step):
-                yield f"{v}_{i:05d}", split, frame, [], birds, True, True
+    """Yalnız FBD-SV train klasörü; bölüm (train / val) kırpıntı manifest'indeki video bölümünden alınır.
+    FBD-SV'nin val klasörü bizim test setimizdir (scripts/make_yolo_dataset.py, eval_e2e.py --sets fbd): oradan
+    madencilik yapılmaz. (Önceki sürüm val klasörünü doğrulama bölümüne koyuyordu; fbd_zor / fbd_zor2 kaynaklarındaki
+    o 47 kırpıntı manifest'te "test_sizinti" bölümüne alındı, eğitimde kullanılmaz.)"""
+    with open(CROPS / "manifest.csv", newline="", encoding="utf-8") as f:
+        split_of = {r["image"].rsplit("_", 1)[0]: r["split"] for r in csv.DictReader(f) if r["source"] == "fbd"}
+    vids = [v for v in fbd_videos("train") if split_of.get(v) in ("train", "val")]
+    if max_videos:
+        vids = vids[:: max(1, len(vids) // max_videos)][:max_videos]
+    for v in vids:
+        for i, frame, birds in fbd_frames(v, "train", step=step):
+            yield f"{v}_{i:05d}", split_of[v], frame, [], birds, True, True
 
 
 def trk_items(videos, val_videos, step, passes=1):

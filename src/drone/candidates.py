@@ -169,12 +169,21 @@ def clean_mask(mask, open_ksize=3, close_ksize=5):
 
 
 def components_to_candidates(mask, resp, source, fcfg):
-    """Bağlı bileşenleri bul, alan ve en-boy oranına göre filtrele."""
+    """Bağlı bileşenleri bul, alan ve en-boy oranına göre filtrele.
+
+    max_area bileşenin piksel sayısına bakar. Ağır yağmurda birbirine değen yağmur çizgileri az pikselli ama bütün kareye
+    yayılan tek bir ağ oluşturur; bu ağ piksel sınırını da en-boy sınırını da geçiyordu, CNN de karenin tamamından alınan
+    kırpıntıya sık sık drone diyordu (masaüstü yağmur-3 videosunda 26 onaylı yanlış alarmın hepsi). `max_box_frac`
+    verilirse bileşen kutusunun alanı karenin bu oranını aşamaz (yok = sınır yok)."""
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     out = []
+    box_max = fcfg.get("max_box_frac")
+    box_max = None if box_max is None else box_max * mask.shape[0] * mask.shape[1]
     for i in range(1, n):  # 0 = arka plan
         x, y, w, h, area = stats[i]
         if area < fcfg["min_area"] or area > fcfg["max_area"]:
+            continue
+        if box_max is not None and w * h > box_max:
             continue
         if max(w, h) / max(min(w, h), 1) > fcfg["max_aspect"]:
             continue

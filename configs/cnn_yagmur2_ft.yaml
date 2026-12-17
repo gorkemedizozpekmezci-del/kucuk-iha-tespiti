@@ -1,0 +1,24 @@
+# Üçüncü tur (2. deneme): yalnız yağmur ağı negatifleri; ilk denemedeki yağmurda kaçırılan drone kırpıntıları (zor
+# pozitif) çıkarıldı: kaynak dengeli örnekleyicide küçük grup çok sık görülüp CNN parazitli lekelere drone demeye başlamıştı. cnn3mb_zor2 ağır yağmurda (yapay yağmur 2-3) bina / ağaç önünde birbirine değen
+# yağmur çizgilerinden oluşan büyük adaylara drone diyordu (masaüstü yağmur-3 videosundaki onaylı yanlış alarmların
+# hepsi). Testte kullanılmayan DUT takip videoları ve DUT eğitim görüntüleri yapay yağmurla işlenip yanlış alarmlar
+# (background) ve kaçırılan drone'lar (drone) toplandı: scripts/mine_hard_negatives.py --suffix yagmur.
+
+classes: [drone, bird, background]
+model:
+  widths: [16, 32, 64, 64]
+  dropout: 0.3
+train:
+  init_from: models/cnn3mb_zor2
+  exclude_sources: [kus]
+  epochs: 6
+  batch_size: 256
+  lr: 0.0002
+  weight_decay: 0.0001
+  class_weights: balanced
+  sampler: source_balanced
+  downscale_aug: true
+  weather_p: 0.3
+  early_stop_patience: 4
+  num_workers: 0
+  seed: 0

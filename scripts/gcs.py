@@ -98,11 +98,13 @@ class GCS:
         self.yolo = None  # melez mod: bizim sistem + YOLO11n (src/drone/hybrid.py)
         self.static = None  # melez: yalnız YOLO'nun bulduğu sabit nesneleri bastıran süzgeç
         self.flock = None  # melez: karede çok aday varsa (kuş sürüsü) yalnız bizim bulduğu tespitleri düşürür
+        self.night = None  # melez: gecede eşik altında kalan ama yer değiştiren bizim tespitleri ekler
         if args.hybrid:
-            from drone.hybrid import FlockFilter, StaticFilter, YoloDetector
-            self.yolo = YoloDetector(args.hybrid)
+            from drone.hybrid import FlockFilter, NightMoverFilter, StaticFilter, YoloDetector
+            self.yolo = YoloDetector(args.hybrid, conf=args.yolo_conf, imgsz=args.yolo_imgsz, max_area=args.max_area if args.max_area > 0 else None)
             self.static = StaticFilter.from_spec(args.static_filter)
             self.flock = FlockFilter.from_spec(args.flock)
+            self.night = NightMoverFilter.from_spec(args.night_mover)
         classes = self.det.clf.classes
         self.bird_idx = classes.index("bird") if "bird" in classes else None
         self.tf, self.tracker = TemporalFilter(5, 3), Tracker(kalman=not args.no_kalman)
@@ -116,7 +118,8 @@ class GCS:
         self.show_placeholder("Kaynak secin:  Video ac (O)  ya da  Kamera")
         self.log(f"Sistem hazır. Model: {Path(args.run).name} (0,59 MB), CPU, "
                  f"{args.threads} iş parçacığı, eşik {args.threshold:.2f}"
-                 + (f" | melez: YOLO11n {Path(args.hybrid).parent.parent.name}" if args.hybrid else ""), "accent")
+                 + (f" | melez: YOLO11n {Path(args.hybrid).parent.parent.name}, giriş {args.yolo_imgsz} px, "
+                    f"güven ≥ {args.yolo_conf:.2f}" if args.hybrid else ""), "accent")
         self.center_window()
         self.tick()
 
@@ -320,6 +323,8 @@ class GCS:
                 self.static.reset()
             if self.flock is not None:
                 self.flock.reset()
+            if self.night is not None:
+                self.night.reset()
         if choice is None:
             self.sim = None
         elif choice[0] in ("web_kamerasi", "guvenlik_kamerasi"):  # düşük kaliteli kamera (src/drone/camera.py)
@@ -411,6 +416,8 @@ class GCS:
             self.static.reset()
         if self.flock is not None:
             self.flock.reset()
+        if self.night is not None:
+            self.night.reset()
         self.frame_idx, self.n_read, self.paused = 0, 0, False
         if self.sim is not None:
             self.sim.reset()
@@ -483,6 +490,10 @@ class GCS:
                          ours_only_threshold(self.args.ours_only_min, self.det.gen.cam_moving))
             if self.static is not None:
                 fused = self.static(fused, self.det.gen.cam_moving, self.det.box_activity)
+            if self.night is not None:
+                fused = self.night(fused, self.det.weak_dets,
+                                   ours_only_threshold(self.args.ours_only_min, self.det.gen.cam_moving),
+                                   self.det.gen.cam_moving)
             if self.flock is not None:
                 fused = self.flock(fused, self.det.timings)
             for fb, _, src in fused:
@@ -699,7 +710,8 @@ class GCS:
         self.sys["Kırpma + CNN"].configure(text=f"{1000 * (tm.get('kırpma', 0) + tm.get('cnn', 0)):.1f} ms")
         self.sys["Kayıt"].configure(text=self.writer[2] if self.writer else "kapalı")
         self.sys["Mod"].configure(text=("melez: bizim + YOLO11n" + (" + sabit süzgeç" if self.static is not None else "")
-                                   + (" + sürü kuralı" if self.flock is not None else ""))
+                                   + (" + sürü kuralı" if self.flock is not None else "")
+                                   + (" + gece kuralı" if self.night is not None else ""))
                                   if self.yolo is not None else "bizim sistem")
         gen = self.det.gen
         cond = gen.condition if gen.vis is not None else "normal"
@@ -767,10 +779,19 @@ def main():
     ap.add_argument("--width", type=int, help="video alanı genişliği (px); verilmezse ekrana göre seçilir")
     ap.add_argument("--no-kalman", action="store_true", help="iz takibinde Kalman filtresini kapat")
     ap.add_argument("--hybrid", nargs="?",
-                    const=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"),
-                    help="melez mod: YOLO11n ağırlıkları da çalışır, tespitler birleştirilir (varsayılan: kötü hava, "
-                         "oda negatifi ve kuş sürüsüyle eğitilmiş YOLO11n; önceki: runs/yolo/yolo11n_hava_negatif). "
+                    const=str(ROOT / "runs" / "yolo" / "yolo11n_gercek_1280" / "weights" / "best.pt"),
+                    help="melez mod: YOLO11n ağırlıkları da çalışır, tespitler birleştirilir (varsayılan: gerçek veriyle "
+                         "eğitilen YOLO11n'nin 1280 piksel girişte ince ayarı; benzetimli yağmur / kar / gecede karmaşık "
+                         "arka plan duyarlılığı 0,44–0,54 -> 0,75–0,78. Önceki: runs/yolo/yolo11n_gercek, --yolo-imgsz 640 "
+                         "--yolo-conf 0.25 ile; gerçek gece ve FRED karanlık videolarında daha iyi). "
                          "Ultralytics gerekir")
+    ap.add_argument("--yolo-imgsz", type=int, default=1280, help="melez: YOLO11n giriş boyutu (piksel, uzun kenar)")
+    ap.add_argument("--yolo-conf", type=float, default=0.35,
+                    help="melez: YOLO11n güven eşiği (1280 model için test dışı ayar verisinde seçildi)")
+    ap.add_argument("--max-area", type=float, default=0.2,
+                    help="melez: kare alanının bu oranından büyük YOLO drone kutuları atılır (dikey çekimde ağaç dallarına "
+                         "verilen dev kutular; kuş videolarında alarmlı kare %%5,3 -> %%1,1, yakın çekim Mendeley "
+                         "drone'larında duyarlılık 0,973 -> 0,926). Negatif = kapalı")
     ap.add_argument("--ours-only-min", type=float, default=0.7,
                     help="melez: yalnız bizim sistemin bulduğu tespitler için en düşük CNN olasılığı (ikinci tur CNN ile "
                          "0,6–0,9 taramasında seçildi; önceki CNN için 0,9)")
@@ -783,6 +804,11 @@ def main():
                          "sistemin bulduğu tespitler düşer, YOLO'nun bulduklarına dokunulmaz (kuş videolarında alarmlı "
                          "kare %%13,1 -> %%3,3, drone duyarlılığı değişmedi). Aynı karede 4+ drone varsa bizim "
                          "bulduklarımız da düşer. Boş (\"\") = kapalı")
+    ap.add_argument("--night-mover", default="25/5",
+                    help="melez: gece kuralı pencere/en az görülme; gecede eşik (0,9) altında kalan, olasılığı 0,7 ve "
+                         "üstü bizim tespitlerden son 25 karede aynı yerde 5 kezden az görülenler (yer değiştirenler) "
+                         "eklenir (test videolarında hafif gece karmaşık arka plan duyarlılığı 0,607 -> 0,646, yanlış "
+                         "alarm 0,045 -> 0,049). Boş (\"\") = kapalı")
     ap.add_argument("--hints", action="store_true",
                     help="takip destekli aday: onaylı izin tahmini konumu CNN'e ek aday olarak verilir (deneysel)")
     ap.add_argument("--hfov", type=float, help="kameranın yatay görüş açısı (derece); verilirse az/el gösterilir")

@@ -73,19 +73,33 @@ class Hybrid:
     """Melez: bizim sistem + YOLO11n, tespitler src/drone/hybrid.py:fuse ile birleştirilir."""
 
     def __init__(self, args):
-        from drone.hybrid import YoloDetector
+        from drone.hybrid import ConditionYolo, DualYolo, YoloDetector
         self.ours = Ours(args)
-        self.yolo = YoloDetector(args.weights, device=args.device)
+        cs = getattr(args, "yolo_cond", "")
+        yargs = (args.weights, getattr(args, "yolo_conf", 0.25), args.device, getattr(args, "yolo_imgsz", 640))
+        bm = getattr(args, "bird_margin", None)
+        self.yolo = ConditionYolo(yargs[0], cs, *yargs[1:]) if cs else YoloDetector(*yargs, bird_margin=bm, max_area=getattr(args, "max_area", None))
+        y2 = getattr(args, "yolo2", "")
+        self.yolo = DualYolo.from_spec(self.yolo, y2, args.device)  # kutu sınırı yalnız birinci (1280) modelde
         self.ours_only_min = args.ours_only_min
-        from drone.hybrid import FlockFilter, StaticFilter
+        from drone.hybrid import FlockFilter, NightMoverFilter, StaticFilter
         st = getattr(args, "static_filter", "")
         self.static = StaticFilter.from_spec(st)
         fl = getattr(args, "flock", "")
         self.flock = FlockFilter.from_spec(fl)
+        nm = getattr(args, "night_mover", "")
+        self.night = NightMoverFilter.from_spec(nm)
         self.name = (f"melez ({self.ours.name} + YOLO11n {Path(args.weights).parent.parent.name}"
+                     + (f", conf {args.yolo_conf}" if getattr(args, "yolo_conf", 0.25) != 0.25 else "")
+                     + (f", giriş {args.yolo_imgsz} px" if getattr(args, "yolo_imgsz", 640) != 640 else "")
+                     + (f", koşula göre YOLO {cs}" if cs else "")
+                     + (f", kuş bastırma {bm}" if bm is not None else "")
+                     + (f", en büyük kutu alanı {args.max_area}" if getattr(args, "max_area", None) is not None else "")
+                     + (f", ikinci YOLO {y2}" if y2 else "")
                      + (f", yalnız bizim tespitte olasılık ≥ {args.ours_only_min}" if args.ours_only_min else "")
                      + (f", sabit nesne süzgeci {st}" if st else "")
-                     + (f", sürü kuralı {fl}" if fl else "") + ")")
+                     + (f", sürü kuralı {fl}" if fl else "")
+                     + (f", gece hareketli {nm}" if nm else "") + ")")
 
     def reset(self):
         self.ours.reset()
@@ -93,6 +107,8 @@ class Hybrid:
             self.static.reset()
         if self.flock is not None:
             self.flock.reset()
+        if self.night is not None:
+            self.night.reset()
 
     def condition(self):
         return self.ours.condition()
@@ -102,9 +118,12 @@ class Hybrid:
         dets, cands = self.ours(frame)
         moving = self.ours.det.gen.cam_moving
         oom = ours_only_threshold(self.ours_only_min, moving)
-        fused = fuse(dets, self.yolo(frame), oom)
+        gen = self.ours.det.gen
+        fused = fuse(dets, self.yolo(frame, gen.condition if gen.vis is not None else None), oom)
         if self.static is not None:
             fused = self.static(fused, moving, self.ours.det.box_activity)
+        if self.night is not None:
+            fused = self.night(fused, getattr(self.ours.det, "weak_dets", []), oom, moving)
         if self.flock is not None:
             fused = self.flock(fused, self.ours.det.timings)
         return [(b, sc) for b, sc, _ in fused], cands
@@ -189,10 +208,19 @@ def main():
     ap.add_argument("--enhance", default="", help="auto | gece | sis | yagis | off (boş = ayar dosyasındaki gibi)")
     ap.add_argument("--motion-min", type=float, default=0.75)
     ap.add_argument("--flock", default="", help="melez: sürü kuralı, ör. det:4 ya da aday:5/5 (boş = kapalı)")
+    ap.add_argument("--night-mover", default="", help="melez: gece yer değiştiren zayıf tespitler, ör. 25/5 (boş = kapalı)")
     ap.add_argument("--static-filter", default="", help="melez: sabit nesne süzgeci pencere/en az görülme, ör. 25/5")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"))
     ap.add_argument("--device", default="0")
+    ap.add_argument("--yolo-conf", type=float, default=0.25, help="melez: YOLO11n güven eşiği")
+    ap.add_argument("--yolo-imgsz", type=int, default=640, help="melez: YOLO11n giriş boyutu (piksel, uzun kenar)")
+    ap.add_argument("--bird-margin", type=float, default=None,
+                    help="melez: aynı nesnede kuş güveni ≥ drone güveni - pay ise drone kutusunu at (boş = kapalı)")
+    ap.add_argument("--yolo-cond", default="", help="melez: koşula göre YOLO ağırlığı, ör. yagis=yol,sis=yol (boş = kapalı)")
+    ap.add_argument("--yolo2", default="", help="melez: ikinci YOLO, ağırlık:giriş:güven (boş = yok)")
+    ap.add_argument("--max-area", type=float, default=None,
+                    help="melez: kare alanına oranı bunu aşan YOLO drone kutularını at, ör. 0.2 (boş = kapalı)")
     ap.add_argument("--videos", default="video03,video05,video13,video16,video19,video20")
     ap.add_argument("--max-frames", type=int, default=200)
     ap.add_argument("--kinds", default="temiz," + ",".join(KINDS))

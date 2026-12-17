@@ -20,3 +20,14 @@ data/yolo_negatif/
 data/yolo_hava_negatif.yaml
 data/yolo_kus/
 data/yolo_hava_kus.yaml
+data/yolo_zor/
+data/yolo_hava_kus_zor.yaml
+data/yolo_hava_kus_kontrol.yaml
+data/yolo_gercek/
+data/yolo_gercek_tum.yaml
+data/yolo_gercek_test_*.yaml
+data/e2e_antiuav/
+data/yolo_gercek_ince.yaml
+data/e2e_antiuav_val/
+data/yolo_zor1280/
+data/yolo_gercek_zor1280.yaml

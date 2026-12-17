@@ -130,6 +130,11 @@ def _part_inside(a, b, min_side=0.0, frac=0.5):
     return iw > 0 and ih > 0 and iw * ih >= frac * a[2] * a[3]
 
 
+def _overlaps(a, b):
+    """İki (x, y, w, h) kutusu kesişiyor mu."""
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
 def merge_detections(dets, pad=0.5, max_area_ratio=None, min_part=0.0):
     """Birbirine yakın drone tespitlerini tek kutuda birleştir.
 
@@ -283,20 +288,32 @@ class Detector:
         if self.gen.vis is not None and self.gen.condition == "gece":
             thr = max(thr, self.cfg.get("enhance", {}).get("night_threshold", thr))
         self.timings["esik"] = thr
-        dets = [Detection(b, float(p[self.drone_idx]), src, tuple(float(v) for v in p))
-                for b, p, src in zip(boxes, probs, srcs) if p[self.drone_idx] >= thr]
+        all_dets = [Detection(b, float(p[self.drone_idx]), src, tuple(float(v) for v in p))
+                    for b, p, src in zip(boxes, probs, srcs) if p[self.drone_idx] >= self.threshold]
+        dets = [d for d in all_dets if d.prob >= thr]
+        # gecede eşik yükselince arada kalanlar (threshold <= p < night_threshold) ayrı tutulur: tek başına sistem
+        # bunları kullanmaz; melezde yalnız yer değiştirenler alınır (src/drone/hybrid.py:NightMoverFilter)
+        weak = [d for d in all_dets if d.prob < thr]
         if self.merge_pad is not None:
             # parça alt sınırı: CNN kırpıntısının en küçük boyu, işleme ölçeğinde (ör. 960 px genişlikte 24 px)
-            dets = merge_detections(dets, self.merge_pad, self.cfg.get("merge", {}).get("max_area_ratio"),
-                                    min_part=c["min_size"] / scale)
+            mk = dict(max_area_ratio=self.cfg.get("merge", {}).get("max_area_ratio"), min_part=c["min_size"] / scale)
+            dets = merge_detections(dets, self.merge_pad, **mk)
+            weak = merge_detections(weak, self.merge_pad, **mk)
+        weak = [w for w in weak if not any(_overlaps(w.box, d.box) for d in dets)]
         gray = self.gen.debug.get("gray")
         # son kare farkı (işleme ölçeğinde): melezde sabit nesne süzgeci de kullanır (box_activity)
         self.last_diff = cv2.absdiff(gray, prev) if prev is not None and prev.shape == gray.shape else None
         self.last_scale = scale
-        if self.motion_min is not None and dets and self.last_diff is not None:
+        if self.motion_min is not None and self.last_diff is not None:
             diff = self.last_diff
-            dets = [d for d in dets
-                    if motion_ratio(diff, tuple(int(round(v * scale)) for v in d.box)) >= self.motion_min]
+            moves = lambda d: motion_ratio(diff, tuple(int(round(v * scale)) for v in d.box)) >= self.motion_min  # noqa: E731
+            dets = [d for d in dets if moves(d)]
+            weak = [d for d in weak if moves(d)]
+        else:
+            # hareket bilgisi yok (ilk kare ya da hareket koşulu kapalı, ör. tek görüntü veri setleri): gece kuralı
+            # hareketsiz anlamsızdır, zayıf tespit verilmez (DUT tek görüntülerinde yanlış alarmı 0,174 -> 0,195 yapıyordu)
+            weak = []
+        self.weak_dets = weak
         # sürü kuralı için (src/drone/hybrid.py:FlockFilter): son tespit sayısı ve drone olasılığı >= 0.5 aday sayısı
         self.timings["n_det"] = len(dets)
         self.timings["n_drone"] = int((np.asarray(probs)[:, self.drone_idx] >= 0.5).sum()) if len(boxes) else 0

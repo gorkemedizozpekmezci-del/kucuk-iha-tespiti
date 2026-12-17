@@ -50,6 +50,7 @@ morphology:                 # ikili maskeyi temizleme (Ders 11)
 filter:
   min_area: 4               # piksel
   max_area: 20000
+  max_box_frac: 0.25         # bileşen kutusu karenin dörtte birinden büyük olamaz (yağmur çizgisi ağı, src/drone/candidates.py)
   max_aspect: 4.0           # uzun ince bileşenleri (tel, çizgi) ele
   max_candidates: 20        # kare başına en fazla aday
   motion_quota: 8           # kotanın 8'i hareket adaylarına: bina / ağaç önünde duyarlılık %36 -> %77 (deney notları)

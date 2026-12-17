@@ -1,0 +1,22 @@
+# Hafif ince ayar (3. deneme): cnn_yagmur2_ft.yaml ile aynı veri (yalnız yağmur ağı negatifleri), ama 2 tur ve
+# dört kat düşük öğrenme hızı. 6 tur / 2e-4 ile model genel olarak kaymıştı (gece, Mendeley, FRED'de yanlış alarm
+# arttı, temiz ve sisli sahnelerde tespit oranı düştü); burada başlangıç ağırlıklarına yakın kalması amaçlanıyor.
+
+classes: [drone, bird, background]
+model:
+  widths: [16, 32, 64, 64]
+  dropout: 0.3
+train:
+  init_from: models/cnn3mb_zor2
+  exclude_sources: [kus]
+  epochs: 2
+  batch_size: 256
+  lr: 0.00005
+  weight_decay: 0.0001
+  class_weights: balanced
+  sampler: source_balanced
+  downscale_aug: true
+  weather_p: 0.3
+  early_stop_patience: 4
+  num_workers: 0
+  seed: 0
