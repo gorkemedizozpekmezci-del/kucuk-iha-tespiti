@@ -99,15 +99,18 @@ class GCS:
         self.static = None  # melez: yalnız YOLO'nun bulduğu sabit nesneleri bastıran süzgeç
         self.flock = None  # melez: karede çok aday varsa (kuş sürüsü) yalnız bizim bulduğu tespitleri düşürür
         self.night = None  # melez: gecede eşik altında kalan ama yer değiştiren bizim tespitleri ekler
+        self.gate = None  # melez: düşük güven kapısı (ör. yalnız bizim bulduğu çok büyük kutuları atar)
         if args.hybrid:
-            from drone.hybrid import FlockFilter, NightMoverFilter, StaticFilter, YoloDetector
+            from drone.hybrid import FlockFilter, LowConfGate, NightMoverFilter, StaticFilter, YoloDetector
             self.yolo = YoloDetector(args.hybrid, conf=args.yolo_conf, imgsz=args.yolo_imgsz, max_area=args.max_area if args.max_area > 0 else None)
             self.static = StaticFilter.from_spec(args.static_filter)
             self.flock = FlockFilter.from_spec(args.flock)
             self.night = NightMoverFilter.from_spec(args.night_mover)
+            self.gate = LowConfGate.from_spec(args.gate)
         classes = self.det.clf.classes
         self.bird_idx = classes.index("bird") if "bird" in classes else None
-        self.tf, self.tracker = TemporalFilter(5, 3), Tracker(kalman=not args.no_kalman)
+        k, n = (int(x) for x in args.temporal.split("/"))
+        self.tf, self.tracker = TemporalFilter(n, k), Tracker(kalman=not args.no_kalman)
         self.source = self.it = self.job = self.writer = None
         self.kind = self.value = None
         self.paused, self.frame_idx, self.n_read, self.times = False, 0, 0, deque(maxlen=30)
@@ -119,7 +122,8 @@ class GCS:
         self.log(f"Sistem hazır. Model: {Path(args.run).name} (0,59 MB), CPU, "
                  f"{args.threads} iş parçacığı, eşik {args.threshold:.2f}"
                  + (f" | melez: YOLO11n {Path(args.hybrid).parent.parent.name}, giriş {args.yolo_imgsz} px, "
-                    f"güven ≥ {args.yolo_conf:.2f}" if args.hybrid else ""), "accent")
+                    f"güven ≥ {args.yolo_conf:.2f}" + (f", kapı {args.gate}" if args.gate else "") if args.hybrid else "")
+                 + f" | onay {args.temporal}", "accent")
         self.center_window()
         self.tick()
 
@@ -321,6 +325,8 @@ class GCS:
             self.tracker.reset()
             if self.static is not None:
                 self.static.reset()
+            if self.gate is not None:
+                self.gate.reset()
             if self.flock is not None:
                 self.flock.reset()
             if self.night is not None:
@@ -414,6 +420,8 @@ class GCS:
         self.tracker.reset()
         if self.static is not None:
             self.static.reset()
+        if self.gate is not None:
+            self.gate.reset()
         if self.flock is not None:
             self.flock.reset()
         if self.night is not None:
@@ -488,6 +496,8 @@ class GCS:
             from drone.hybrid import fuse, ours_only_threshold
             fused = fuse([(d.box, d.prob) for d in dets], self.yolo(frame),
                          ours_only_threshold(self.args.ours_only_min, self.det.gen.cam_moving))
+            if self.gate is not None:
+                fused = self.gate(fused, frame.shape[0] * frame.shape[1], self.det.box_activity)
             if self.static is not None:
                 fused = self.static(fused, self.det.gen.cam_moving, self.det.box_activity)
             if self.night is not None:
@@ -786,8 +796,18 @@ def main():
                          "--yolo-conf 0.25 ile; gerçek gece ve FRED karanlık videolarında daha iyi). "
                          "Ultralytics gerekir")
     ap.add_argument("--yolo-imgsz", type=int, default=1280, help="melez: YOLO11n giriş boyutu (piksel, uzun kenar)")
-    ap.add_argument("--yolo-conf", type=float, default=0.35,
-                    help="melez: YOLO11n güven eşiği (1280 model için test dışı ayar verisinde seçildi)")
+    ap.add_argument("--yolo-conf", type=float, default=0.25,
+                    help="melez: YOLO11n güven eşiği (yakalama odaklı ayar; önceki 0,35. Test videolarında duyarlılık "
+                         "0,896 -> 0,929, gerçek gece Anti-UAV 0,845 -> 0,899, benzetimli gece/yağmur/kar karmaşık "
+                         "arka plan 0,45/0,70/0,62 -> 0,50/0,75/0,69; yanlış alarm 0,045 -> 0,140)")
+    ap.add_argument("--temporal", default="2/5",
+                    help="zamansal onay k/n: son n karenin en az k'sında görülen tespit onaylanır (önceki 3/5; 2/5 ile "
+                         "ilk onay ortalama 3,3 yerine 2,3 karede)")
+    ap.add_argument("--gate", default="bizim:0.05",
+                    help="melez: düşük güven kapısı; bizim:0.05 = yalnız bizim sistemin bulduğu, kare alanının %%5'inden "
+                         "büyük kutular atılır (yağmur/kar ağları; benzetimli yağmur yanlış alarmı 0,286 -> 0,208, "
+                         "masaüstü testinde onaylı yanlış 77 -> 58, duyarlılık değişmedi). iz:10 = 0,35 altı YOLO "
+                         "kutusu yalnız son 10 karede yakınında güçlü tespit varsa kalır. '+' ile birleşir. Boş (\"\") = kapalı")
     ap.add_argument("--max-area", type=float, default=0.2,
                     help="melez: kare alanının bu oranından büyük YOLO drone kutuları atılır (dikey çekimde ağaç dallarına "
                          "verilen dev kutular; kuş videolarında alarmlı kare %%5,3 -> %%1,1, yakın çekim Mendeley "

@@ -1,6 +1,6 @@
 """Melez ayarlarını (YOLO güveni, yalnız-bizim eşiği, sabit nesne süzgeci, gece kuralı, sürü kuralı) test dışı
 ayar verisinde tarar. Pahalı kısım (bizim sistem ve YOLO11n) her kare için bir kez çalışır ve önbelleğe yazılır;
-birleştirme, süzgeçler ve zamansal 3/5 doğrulama önbellekten her ayar için yeniden oynatılır.
+birleştirme, süzgeçler ve zamansal doğrulama (varsayılan 3/5) önbellekten her ayar için yeniden oynatılır.
 
 Ayar kümeleri (hiçbiri test kümelerinde kullanılmaz):
   hava    : DUT takip ayar videoları (09, 10, 11, 12, 14, 15, 17, 18; ilk 200 kare), temiz + benzetimli sis / gece /
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from drone.evaluate import background_clutter, background_tag, is_hit  # noqa: E402
-from drone.hybrid import (FlockFilter, NightMoverFilter, StaticFilter, YoloDetector, fuse,  # noqa: E402
+from drone.hybrid import (FlockFilter, LowConfGate, NightMoverFilter, StaticFilter, YoloDetector, fuse,  # noqa: E402
                           merge_yolo, ours_only_threshold, suppress_birds)
 from drone.temporal import TemporalFilter  # noqa: E402
 
@@ -126,19 +126,31 @@ def cache(args):
 
 # ------------------------------------------------------------------ oynatma
 
-def replay(recs, conf, oom, static, night, flock, bird=None):
-    """-> {grup: dict(n, hit, karmasik_n, karmasik_hit, fp, frames, alarm_frames)}"""
+def replay(recs, conf, oom, static, night, flock, bird=None, temporal="3/5", max_area=None, shapes=None, gate=""):
+    """-> {grup: dict(n, hit, karmasik_n, karmasik_hit, fp, frames, alarm_frames, gecikme)}
+
+    temporal: "k/n" zamansal doğrulama (n karenin k tanesinde görülmeli); "1/1" = doğrulama yok.
+    max_area: YOLO drone kutusu için kare alanı oranı üst sınırı (shapes: recs ile aynı sırada (yükseklik, genişlik)).
+    gecikme: her dizide drone'un ilk göründüğü kareden ilk onaylı yakalamaya kadar geçen kare sayısı
+    (hiç yakalanmazsa None). gate: LowConfGate tanımı (src/drone/hybrid.py), boş = kapalı."""
+    k, n = (int(v) for v in temporal.split("/"))
     res = {}
-    for group, frames in recs:
+    for gi, (group, frames) in enumerate(recs):
         st, nm, fl = StaticFilter.from_spec(static), NightMoverFilter.from_spec(night), FlockFilter.from_spec(flock)
-        tf = TemporalFilter(5, 3)
-        m = res.setdefault(group, dict(n=0, hit=0, karmasik_n=0, karmasik_hit=0, fp=0, frames=0, alarm_frames=0))
-        for fr in frames:
+        tf = TemporalFilter(n, k)
+        lg = LowConfGate.from_spec(gate)
+        amax = None if max_area is None or shapes is None else max_area * shapes[gi][0] * shapes[gi][1]
+        m = res.setdefault(group, dict(n=0, hit=0, karmasik_n=0, karmasik_hit=0, fp=0, frames=0, alarm_frames=0,
+                                       gecikme=[]))
+        first_gt = first_hit = None
+        for fi, fr in enumerate(frames):
             act = {b: a for b, _, a in fr["yolo"]}
             o = ours_only_threshold(oom, fr["moving"])
-            ys = [(b, s) for b, s, _ in fr["yolo"] if s >= conf]
+            ys = [(b, s) for b, s, _ in fr["yolo"] if s >= conf and (amax is None or b[2] * b[3] <= amax)]
             ys = suppress_birds(ys, [(b, s) for b, s in fr.get("birds", []) if s >= conf], bird)
             fused = fuse(fr["ours"], ys, o)
+            if lg is not None:
+                fused = lg(fused, shapes[gi][0] * shapes[gi][1], lambda b: act.get(tuple(b)))
             if st is not None:
                 fused = st(fused, fr["moving"], lambda b: act.get(tuple(b)))
             if nm is not None:
@@ -149,14 +161,39 @@ def replay(recs, conf, oom, static, night, flock, bird=None):
             m["frames"] += 1
             m["alarm_frames"] += bool(boxes)
             m["fp"] += sum(1 for b in boxes if not is_hit(b, fr["gts"]))
+            if fr["gts"] and first_gt is None:
+                first_gt = fi
             for i, g in enumerate(fr["gts"]):
                 h = is_hit(g, boxes)
                 m["n"] += 1
                 m["hit"] += h
+                if h and first_hit is None:
+                    first_hit = fi
                 if fr["tags"] is not None and fr["tags"][i] != "sade":
                     m["karmasik_n"] += 1
                     m["karmasik_hit"] += h
+        if first_gt is not None:
+            m["gecikme"].append(None if first_hit is None else first_hit - first_gt)
     return res
+
+
+def delay_stats(res, keys):
+    """-> (yakalanan dizilerde ortalama ilk yakalama gecikmesi [kare], hiç yakalanmayan dizi sayısı)"""
+    ds = [d for k in keys for d in res[k]["gecikme"]]
+    got = [d for d in ds if d is not None]
+    return (sum(got) / len(got) if got else float("nan")), len(ds) - len(got)
+
+
+def frame_shapes(name):
+    """Her dizinin ilk karesinin (yükseklik, genişlik) değeri; sequences() ile aynı sırada."""
+    if name == "negatif":  # sequences() tüm kareleri belleğe alır; boyut için video bilgisi yeter
+        out = []
+        for v in NEG_VIDEOS:
+            cap = cv2.VideoCapture(str(ROOT / "data" / "raw" / "negatif_web" / f"{v}.mp4"))
+            out.append((int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)), int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))))
+            cap.release()
+        return out
+    return [seq[0][0]().shape[:2] for _, seq in sequences(name)]
 
 
 def combine(recs, recs2, conf, conf2):
@@ -186,26 +223,35 @@ def grid(args):
     nights = args.nights.split(",")
     flocks = args.flocks.split(",")
     birds = [None if v == "" else float(v) for v in args.birds.split(",")]
+    temporals = args.temporals.split(",")
+    gates = args.gates.split(",")
+    max_area = args.max_area if args.max_area > 0 else None
+    shapes = {n: frame_shapes(n) for n in data} if max_area is not None or any(gates) else {n: None for n in data}
     rows = []
-    for conf, conf2, oom, st, ni, fl, bd in itertools.product(confs, confs2, ooms, statics, nights, flocks, birds):
-        r = {"conf": conf, "conf2": conf2, "oom": oom, "static": st, "night": ni, "flock": fl, "bird": bd}
+    for conf, conf2, oom, st, ni, fl, bd, tp, gt in itertools.product(confs, confs2, ooms, statics, nights, flocks, birds,
+                                                                      temporals, gates):
+        r = {"conf": conf, "conf2": conf2, "oom": oom, "static": st, "night": ni, "flock": fl, "bird": bd,
+             "temporal": tp, "max_area": max_area, "gate": gt}
+        kw = dict(temporal=tp, max_area=max_area, gate=gt)
         d = data if data2 is None else {n: combine(data[n], data2[n], conf, conf2) for n in data}
         rc = conf if data2 is None else 0.0
-        h = replay(d["hava"], rc, oom, st, ni, fl, bd)
+        h = replay(d["hava"], rc, oom, st, ni, fl, bd, shapes=shapes["hava"], **kw)
         tot = lambda keys, a: sum(h[k][a] for k in keys)  # noqa: E731
         allk = list(h)
         r["hava_duy"] = tot(allk, "hit") / tot(allk, "n")
         r["hava_karm"] = tot(allk, "karmasik_hit") / tot(allk, "karmasik_n")
         r["hava_ya"] = tot(allk, "fp") / tot(allk, "frames")
+        r["hava_gecikme"], r["hava_kacan_dizi"] = delay_stats(h, allk)
         for kind in ("temiz", "sis", "gece", "yagmur", "kar"):
             ks = [k for k in allk if k.rstrip("123") == kind]
             r[f"{kind}_karm"] = tot(ks, "karmasik_hit") / max(tot(ks, "karmasik_n"), 1)
             r[f"{kind}_ya"] = tot(ks, "fp") / tot(ks, "frames")
-        a = replay(d["antiuav"], rc, oom, st, ni, fl, bd)
+        a = replay(d["antiuav"], rc, oom, st, ni, fl, bd, shapes=shapes["antiuav"], **kw)
         for k in ("gece", "gunduz"):
             r[f"au_{k}_duy"] = a[k]["hit"] / max(a[k]["n"], 1)
             r[f"au_{k}_ya"] = a[k]["fp"] / a[k]["frames"]
-        n = replay(d["negatif"], rc, oom, st, ni, fl, bd)
+        r["au_gecikme"], r["au_kacan_dizi"] = delay_stats(a, list(a))
+        n = replay(d["negatif"], rc, oom, st, ni, fl, bd, shapes=shapes["negatif"], **kw)
         for k in ("kus", "diger"):
             r[f"neg_{k}_alarm"] = n[k]["alarm_frames"] / n[k]["frames"]
         rows.append(r)
@@ -234,6 +280,9 @@ def main():
     g.add_argument("--weights2", default="", help="ikinci YOLO (önbelleği olmalı); verilirse iki modelin kutuları birleşir")
     g.add_argument("--imgsz2", type=int, default=640)
     g.add_argument("--confs2", default="0.25")
+    g.add_argument("--temporals", default="3/5", help="zamansal doğrulamalar, ör. '3/5,2/5,2/3,1/1' (1/1 = kapalı)")
+    g.add_argument("--gates", default="", help="düşük güven kapıları (LowConfGate), virgülle; boş öğe = kapalı")
+    g.add_argument("--max-area", type=float, default=0.2, help="YOLO drone kutusu alan oranı sınırı (<=0 kapalı)")
     g.add_argument("--tag", default="tarama")
     a = ap.parse_args()
     {"cache": cache, "grid": grid}[a.cmd](a)

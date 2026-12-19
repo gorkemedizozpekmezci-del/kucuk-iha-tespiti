@@ -184,6 +184,76 @@ class FlockFilter:
         return out
 
 
+class LowConfGate:
+    """Düşük güvenli YOLO kutusu kapısı: yalnız YOLO'nun bulduğu ("yolo" kaynaklı) ve güveni `high` altında kalan bir
+    tespit, ancak şu koşullardan biri tutarsa geçer:
+      iz      : son `track` karede yakınında güçlü bir tespit (güveni >= `high` YOLO kutusu ya da "ikisi") vardı;
+                yani düşük güven, izlenen bir drone'un geçici zayıflamasıdır (gece, yağış, uzaklaşma)
+      hareket : kutunun içi hareketli (src/drone/detector.py:Detector.box_activity; oran >= `motion` ya da iç
+                ortalama fark >= `abs_keep`)
+    Bizim sistemle eşleşen ("ikisi") ve güçlü YOLO kutularına dokunulmaz.
+
+    YOLO güveni 0.35'ten 0.25'e inince ayar verisinde 0.25-0.35 aralığındaki onaylı kutuların aşağı yukarı yarısı
+    isabet, yarısı yanlış alarmdı; isabetler çoğunlukla aynı drone'un güçlü tespitlerinin arasında kalıyordu.
+    max_ours: yalnız bizim sistemin bulduğu ("bizim") kutunun kare alanına oranı için üst sınır (None = kapalı).
+    Ayar verisinde karenin %5'inden büyük yalnız-bizim kutularının 258'i yanlış alarm, 2'si isabetti (yağmur / kar).
+    """
+
+    def __init__(self, high=0.35, track=None, motion=None, abs_keep=2.0, max_ours=None, dist_ratio=3.0, min_dist=30):
+        self.high, self.track, self.motion, self.abs_keep, self.max_ours = high, track, motion, abs_keep, max_ours
+        self.dist_ratio, self.min_dist = dist_ratio, min_dist
+        self.hist = []
+        self.dropped = 0
+
+    @classmethod
+    def from_spec(cls, spec, high=0.35):
+        """"iz:10", "hareket:0.5", "iz:10|hareket:0.5", "bizim:0.05" ya da bunların '+' ile birleşimi
+        (ör. "iz:10+bizim:0.05"); boş -> None (kapı kapalı)."""
+        if not spec:
+            return None
+        kw = {}
+        for part in spec.split("+"):
+            for p in part.split("|"):
+                k, _, v = p.partition(":")
+                kw[{"iz": "track", "hareket": "motion", "bizim": "max_ours"}[k]] = int(v) if k == "iz" else float(v)
+        return cls(high=high, **kw)
+
+    def reset(self):
+        self.hist = []
+
+    def __call__(self, fused, frame_area, motion=None):
+        """fused: [(kutu, puan, kaynak)]; frame_area: kare alanı (piksel); motion: kutu -> (oran, iç fark) ya da None."""
+        strong = [(b[0] + b[2] / 2, b[1] + b[3] / 2, max(b[2], b[3])) for b, s, src in fused
+                  if src == "ikisi" or (src == "yolo" and s >= self.high)]
+        gated = self.track is not None or self.motion is not None
+        out = []
+        for b, s, src in fused:
+            if src == "bizim" and self.max_ours is not None and b[2] * b[3] > self.max_ours * frame_area:
+                self.dropped += 1
+                continue
+            if src != "yolo" or s >= self.high or not gated:
+                out.append((b, s, src))
+                continue
+            ok = False
+            if self.track is not None:
+                cx, cy = b[0] + b[2] / 2, b[1] + b[3] / 2
+                for frame in self.hist + [strong]:
+                    if any((x - cx) ** 2 + (y - cy) ** 2 <= max(self.min_dist, self.dist_ratio * max(sz, b[2], b[3])) ** 2
+                           for x, y, sz in frame):
+                        ok = True
+                        break
+            if not ok and self.motion is not None and motion is not None:
+                act = motion(b)
+                ok = act is not None and (act[0] >= self.motion or act[1] >= self.abs_keep)
+            if ok:
+                out.append((b, s, src))
+            else:
+                self.dropped += 1
+        if self.track is not None:
+            self.hist = (self.hist + [strong])[-self.track:]
+        return out
+
+
 def suppress_birds(drones, birds, margin=None):
     """YOLO11n'nin drone kutularından, aynı nesneye (gevşek eşleşme) güveni drone güveninden en çok `margin` düşük
     ya da daha yüksek bir kuş kutusu da verilmiş olanları atar. drones, birds: [(kutu, güven)]; margin None = kapalı.

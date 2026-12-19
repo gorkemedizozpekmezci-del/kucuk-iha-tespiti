@@ -82,7 +82,9 @@ class Hybrid:
         y2 = getattr(args, "yolo2", "")
         self.yolo = DualYolo.from_spec(self.yolo, y2, args.device)  # kutu sınırı yalnız birinci (1280) modelde
         self.ours_only_min = args.ours_only_min
-        from drone.hybrid import FlockFilter, NightMoverFilter, StaticFilter
+        from drone.hybrid import FlockFilter, LowConfGate, NightMoverFilter, StaticFilter
+        gt = getattr(args, "gate", "")
+        self.gate = LowConfGate.from_spec(gt)
         st = getattr(args, "static_filter", "")
         self.static = StaticFilter.from_spec(st)
         fl = getattr(args, "flock", "")
@@ -99,10 +101,13 @@ class Hybrid:
                      + (f", yalnız bizim tespitte olasılık ≥ {args.ours_only_min}" if args.ours_only_min else "")
                      + (f", sabit nesne süzgeci {st}" if st else "")
                      + (f", sürü kuralı {fl}" if fl else "")
-                     + (f", gece hareketli {nm}" if nm else "") + ")")
+                     + (f", gece hareketli {nm}" if nm else "")
+                     + (f", düşük güven kapısı {gt}" if gt else "") + ")")
 
     def reset(self):
         self.ours.reset()
+        if self.gate is not None:
+            self.gate.reset()
         if self.static is not None:
             self.static.reset()
         if self.flock is not None:
@@ -120,6 +125,8 @@ class Hybrid:
         oom = ours_only_threshold(self.ours_only_min, moving)
         gen = self.ours.det.gen
         fused = fuse(dets, self.yolo(frame, gen.condition if gen.vis is not None else None), oom)
+        if self.gate is not None:
+            fused = self.gate(fused, frame.shape[0] * frame.shape[1], self.ours.det.box_activity)
         if self.static is not None:
             fused = self.static(fused, moving, self.ours.det.box_activity)
         if self.night is not None:
@@ -160,13 +167,16 @@ def sim_keep(sim, i):
     return sim.keep(i) if hasattr(sim, "keep") else True
 
 
+TEMPORAL = (3, 5)  # (k, n); main() --temporal ile değiştirir
+
+
 def run_condition(system, frames_by_video, kind, sev, seed):
     """frames_by_video: {video: [(kare yolu, gts, etiketler)]}"""
     m = {"n": 0, "cand": 0, "hit": 0, "fp": 0, "frames": 0,
          "sade_n": 0, "sade_hit": 0, "karmasik_n": 0, "karmasik_hit": 0}
     for vi, (video, items) in enumerate(frames_by_video.items()):
         system.reset()
-        tf = TemporalFilter(5, 3)
+        tf = TemporalFilter(TEMPORAL[1], TEMPORAL[0])
         sim = make_sim(kind, sev, seed + vi)
         for i, (path, gts, tags) in enumerate(items):
             if sim is not None and not sim_keep(sim, i):  # düşük kare hızı: atlanan kare hiç görülmez
@@ -209,7 +219,9 @@ def main():
     ap.add_argument("--motion-min", type=float, default=0.75)
     ap.add_argument("--flock", default="", help="melez: sürü kuralı, ör. det:4 ya da aday:5/5 (boş = kapalı)")
     ap.add_argument("--night-mover", default="", help="melez: gece yer değiştiren zayıf tespitler, ör. 25/5 (boş = kapalı)")
+    ap.add_argument("--gate", default="", help="melez: düşük güven kapısı (src/drone/hybrid.py:LowConfGate), ör. iz:10+bizim:0.05")
     ap.add_argument("--static-filter", default="", help="melez: sabit nesne süzgeci pencere/en az görülme, ör. 25/5")
+    ap.add_argument("--temporal", default="3/5", help="zamansal doğrulama k/n (n karenin k tanesinde görülmeli; 1/1 = kapalı)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"))
     ap.add_argument("--device", default="0")
@@ -228,6 +240,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tag", required=True)
     args = ap.parse_args()
+    global TEMPORAL
+    TEMPORAL = tuple(int(v) for v in args.temporal.split("/"))
     cv2.setNumThreads(args.threads)
 
     frames = {}
