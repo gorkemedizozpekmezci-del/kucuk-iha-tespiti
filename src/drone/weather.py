@@ -13,17 +13,19 @@ Modeller (şiddet 1 = hafif, 2 = orta, 3 = yoğun):
   yağmur: her karede yeni, eğik, hareket bulanıklığına uğramış açık renkli çizgiler + hafif kontrast kaybı.
   kar   : kareler arasında kalıcı, aşağı doğru düşen ve yana savrulan tanecikler (farklı boyut / hız: yakın
           tanecikler büyük ve hızlı) + yoğun karda hafif pus.
-Boyutlar 1920 piksel genişliğe göre verilip görüntü genişliğiyle ölçeklenir.
+Yağış katmanı her zaman 1920 piksel genişlikte çizilip kare boyutuna ölçeklenir: aynı şiddet her çözünürlükte görüntünün
+aynı oranını kaplar (önceden 720p kare 1080p'nin yaklaşık üçte biri kadar yağmur alıyordu). 1920 genişlikte sonuç değişmez.
 """
 import cv2
 import numpy as np
 
 KINDS = ("sis", "gece", "yagmur", "kar")
+REF_W = 1920                                        # yağış katmanının çizildiği genişlik
 
 FOG_T = {1: 0.65, 2: 0.45, 3: 0.28}                 # gökyüzündeki geçirgenlik t
 NIGHT = {1: (0.45, 1.4, 4.0), 2: (0.28, 1.8, 7.0), 3: (0.16, 2.2, 10.0)}  # kazanç, gama, gürültü std
-RAIN_PER_MPX = {1: 120, 2: 300, 3: 650}             # megapiksel başına yağmur çizgisi
-SNOW_PER_MPX = {1: 250, 2: 700, 3: 1600}            # megapiksel başına kar tanesi
+RAIN_PER_MPX = {1: 120, 2: 300, 3: 650}             # megapiksel başına yağmur çizgisi (1920 genişlikte)
+SNOW_PER_MPX = {1: 250, 2: 700, 3: 1600}            # megapiksel başına kar tanesi (1920 genişlikte)
 
 
 class WeatherSim:
@@ -74,46 +76,56 @@ class WeatherSim:
         return cv2.add(x.astype(np.int16), n, dtype=cv2.CV_8U)
 
     # ---------------------------------------------------------------- yağmur
-    def _yagmur(self, frame):
+    @staticmethod
+    def _ref_shape(frame):
         H, W = frame.shape[:2]
-        s = W / 1920
+        return int(round(H * REF_W / W)), REF_W
+
+    @staticmethod
+    def _finish_layer(layer, frame):
+        """Yumuşat ve kare boyutuna getir."""
+        layer = cv2.GaussianBlur(layer, (3, 3), 0)
+        H, W = frame.shape[:2]
+        if layer.shape != (H, W):
+            layer = cv2.resize(layer, (W, H), interpolation=cv2.INTER_AREA if W < REF_W else cv2.INTER_LINEAR)
+        return layer
+
+    def _yagmur(self, frame):
+        H, W = self._ref_shape(frame)
         n = int(RAIN_PER_MPX[self.sev] * H * W / 1e6)
         layer = np.zeros((H, W), np.float32)
         ang = np.deg2rad(self.rng.uniform(8, 18))  # bu kare için rüzgâr açısı
-        L = self.rng.uniform(25, 60, n) * s
+        L = self.rng.uniform(25, 60, n)
         x0 = self.rng.uniform(-0.1 * W, W, n)
         y0 = self.rng.uniform(-0.1 * H, H, n)
         x1, y1 = x0 + L * np.sin(ang), y0 + L * np.cos(ang)
         val = self.rng.uniform(0.35, 0.8, n)
-        th = max(1, int(round(1.5 * s)))
         for a, b, c, d, v in zip(x0, y0, x1, y1, val):
-            cv2.line(layer, (int(a), int(b)), (int(c), int(d)), float(v), th, cv2.LINE_AA)
-        layer = cv2.GaussianBlur(layer, (3, 3), 0)
+            cv2.line(layer, (int(a), int(b)), (int(c), int(d)), float(v), 2, cv2.LINE_AA)
+        layer = self._finish_layer(layer, frame)
         base = cv2.convertScaleAbs(frame, alpha=0.85, beta=18)  # yağmurda kontrast ve parlaklık düşer
         return cv2.blendLinear(base, np.full_like(frame, 235), 1 - layer, layer)
 
     # ---------------------------------------------------------------- kar
     def _init_flakes(self, H, W):
         n = int(SNOW_PER_MPX[self.sev] * H * W / 1e6)
-        s = W / 1920
         z = self.rng.uniform(0, 1, n) ** 2           # 0 = uzak (küçük, yavaş), 1 = yakın (büyük, hızlı)
         self.flakes = {
             "x": self.rng.uniform(0, W, n), "y": self.rng.uniform(0, H, n),
-            "r": (1.0 + 3.5 * z) * s,
-            "vy": (2.0 + 9.0 * z) * s * self.rng.uniform(0.8, 1.2, n),
-            "vx": self.rng.normal(0, 1.0, n) * s,
+            "r": 1.0 + 3.5 * z,
+            "vy": (2.0 + 9.0 * z) * self.rng.uniform(0.8, 1.2, n),
+            "vx": self.rng.normal(0, 1.0, n),
             "ph": self.rng.uniform(0, 2 * np.pi, n),
             "a": 0.55 + 0.4 * z,
         }
 
     def _kar(self, frame):
-        H, W = frame.shape[:2]
+        H, W = self._ref_shape(frame)
         if self.flakes is None:
             self._init_flakes(H, W)
         f = self.flakes
-        s = W / 1920
         f["ph"] += 0.15
-        f["x"] = (f["x"] + f["vx"] + 1.5 * s * np.sin(f["ph"])) % W
+        f["x"] = (f["x"] + f["vx"] + 1.5 * np.sin(f["ph"])) % W
         f["y"] = f["y"] + f["vy"]
         out_of = f["y"] > H + 10
         f["y"][out_of] = self.rng.uniform(-20, 0, out_of.sum())
@@ -121,7 +133,7 @@ class WeatherSim:
         layer = np.zeros((H, W), np.float32)
         for x, y, r, a in zip(f["x"], f["y"], f["r"], f["a"]):
             cv2.circle(layer, (int(x), int(y)), max(1, int(round(r))), float(a), -1, cv2.LINE_AA)
-        layer = cv2.GaussianBlur(layer, (3, 3), 0)
+        layer = self._finish_layer(layer, frame)
         base = frame
         if self.sev >= 2:  # yoğun karda hafif pus
             k = 0.12 if self.sev == 2 else 0.25

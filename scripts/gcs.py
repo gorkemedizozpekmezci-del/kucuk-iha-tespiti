@@ -144,6 +144,14 @@ class GCS:
         st.map("TButton", background=[("active", "#2a3946")])
         st.configure("TCheckbutton", background=C["bg"], foreground=C["text"])
         st.map("TCheckbutton", background=[("active", C["bg"])])
+        # salt okunur açılır menü: clam teması kutuyu açık gri yapıyor, açık renkli yazı okunmuyordu
+        st.configure("TCombobox", foreground=C["text"], background="#1f2a34", arrowcolor=C["text"])
+        st.map("TCombobox", fieldbackground=[("readonly", "#1f2a34")], foreground=[("readonly", C["text"])],
+               selectbackground=[("readonly", "#1f2a34")], selectforeground=[("readonly", C["text"])],
+               background=[("active", "#2a3946")])
+        for opt, col in (("background", "#1f2a34"), ("foreground", C["text"]), ("selectBackground", "#2a3946"),
+                         ("selectForeground", C["text"])):
+            r.option_add(f"*TCombobox*Listbox.{opt}", col)
         st.configure("Horizontal.TScale", background=C["bg"], troughcolor=C["line"])
         st.configure("Treeview", background=C["panel"], fieldbackground=C["panel"], foreground=C["text"],
                      rowheight=22, borderwidth=0)
@@ -260,12 +268,17 @@ class GCS:
             self.sys[k] = v
 
         s = section("OLAY GÜNLÜĞÜ")
-        self.logbox = tk.Text(s, height=8, width=58, bg="#0b1014", fg=C["text"], bd=0, font=("Consolas", 9),
+        self.logbox = tk.Text(s, height=6, width=58, bg="#0b1014", fg=C["text"], bd=0, font=("Consolas", 9),
                               wrap="word", insertbackground=C["text"])
         self.logbox.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         for name in ("red", "amber", "green", "accent", "muted"):
             self.logbox.tag_configure(name, foreground=C[name])
         self.logbox.configure(state="disabled")
+        # uzun değerler (ör. melez modun süzgeç listesi) sağ sütunu genişletip pencereyi ekrandan taşırmasın
+        r.update_idletasks()
+        names_w = max(w.winfo_reqwidth() for w in grid.grid_slaves(column=0))
+        for v in self.sys.values():
+            v.configure(wraplength=right.winfo_reqwidth() - names_w - 40, justify="left")
 
         r.bind("<space>", lambda e: self.toggle_pause())
         r.bind("o", lambda e: self.open_file())
