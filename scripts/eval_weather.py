@@ -85,6 +85,9 @@ class Hybrid:
         from drone.hybrid import FlockFilter, LowConfGate, NightMoverFilter, StaticFilter
         gt = getattr(args, "gate", "")
         self.gate = LowConfGate.from_spec(gt)
+        from drone.second_look import SecondLook, yolo_look
+        sl = getattr(args, "second_look", "")
+        self.look = SecondLook.from_spec(sl, yolo_look(self.yolo))
         st = getattr(args, "static_filter", "")
         self.static = StaticFilter.from_spec(st)
         fl = getattr(args, "flock", "")
@@ -102,12 +105,15 @@ class Hybrid:
                      + (f", sabit nesne süzgeci {st}" if st else "")
                      + (f", sürü kuralı {fl}" if fl else "")
                      + (f", gece hareketli {nm}" if nm else "")
-                     + (f", düşük güven kapısı {gt}" if gt else "") + ")")
+                     + (f", düşük güven kapısı {gt}" if gt else "")
+                     + (f", ikinci bakış {sl}" if sl else "") + ")")
 
     def reset(self):
         self.ours.reset()
         if self.gate is not None:
             self.gate.reset()
+        if self.look is not None:
+            self.look.reset()
         if self.static is not None:
             self.static.reset()
         if self.flock is not None:
@@ -127,12 +133,15 @@ class Hybrid:
         fused = fuse(dets, self.yolo(frame, gen.condition if gen.vis is not None else None), oom)
         if self.gate is not None:
             fused = self.gate(fused, frame.shape[0] * frame.shape[1], self.ours.det.box_activity)
+        before = fused
         if self.static is not None:
             fused = self.static(fused, moving, self.ours.det.box_activity)
         if self.night is not None:
             fused = self.night(fused, getattr(self.ours.det, "weak_dets", []), oom, moving)
         if self.flock is not None:
             fused = self.flock(fused, self.ours.det.timings)
+        if self.look is not None:
+            fused = self.look(frame, fused, before)
         return [(b, sc) for b, sc, _ in fused], cands
 
 
@@ -220,6 +229,7 @@ def main():
     ap.add_argument("--flock", default="", help="melez: sürü kuralı, ör. det:4 ya da aday:5/5 (boş = kapalı)")
     ap.add_argument("--night-mover", default="", help="melez: gece yer değiştiren zayıf tespitler, ör. 25/5 (boş = kapalı)")
     ap.add_argument("--gate", default="", help="melez: düşük güven kapısı (src/drone/hybrid.py:LowConfGate), ör. iz:10+bizim:0.05")
+    ap.add_argument("--second-look", default="", help="melez: izlenen hedef kaybolunca yakından ikinci bakış, kırpıntı:güven[:kare[:ardışık]], ör. 320:0.5 (boş = kapalı)")
     ap.add_argument("--static-filter", default="", help="melez: sabit nesne süzgeci pencere/en az görülme, ör. 25/5")
     ap.add_argument("--temporal", default="3/5", help="zamansal doğrulama k/n (n karenin k tanesinde görülmeli; 1/1 = kapalı)")
     ap.add_argument("--threads", type=int, default=4)
@@ -281,7 +291,7 @@ def main():
                                                      ensure_ascii=False, indent=1), encoding="utf-8")
     f = lambda v: "-" if v is None else f"{v:.3f}"  # noqa: E731
     lines = [f"# Dayanıklılık testi: {system.name}", "",
-             f"Videolar: {args.videos} (her biri ilk {args.max_frames} kare); hareket koşulu + zamansal 3/5.", "",
+             f"Videolar: {args.videos} (her biri ilk {args.max_frames} kare); hareket koşulu + zamansal {args.temporal}.", "",
              "| Koşul | Şiddet | Aday yakalama | Duyarlılık | Sade | Karmaşık | Yanlış alarm / kare |",
              "|---|---|---|---|---|---|---|"]
     for r in results:

@@ -58,7 +58,7 @@ SIM_CHOICES = {"Yok": None, "Sis (orta)": ("sis", 2), "Sis (yoğun)": ("sis", 3)
                "Yağmur (orta)": ("yagmur", 2), "Yağmur (yoğun)": ("yagmur", 3),
                "Kar (orta)": ("kar", 2), "Kar (yoğun)": ("kar", 3),
                "Web kamerası": ("web_kamerasi", 0), "Güvenlik kamerası": ("guvenlik_kamerasi", 0)}
-SRC_NAMES = {"bizim": "bizim sistem", "yolo": "YOLO11n", "ikisi": "ikisi de"}
+SRC_NAMES = {"yakin": "yakından ikinci bakış", "bizim": "bizim sistem", "yolo": "YOLO11n", "ikisi": "ikisi de"}
 VIS_FIX = {"gece": "yalnız bilgi", "sis": "yalnız bilgi", "yagis": "zamansal minimum"}  # bkz. configs/default.yaml enhance
 SHOW_LOST_AFTER = 3  # tek tük kaçırılan kareler etiketi oynatmasın
 
@@ -100,6 +100,7 @@ class GCS:
         self.flock = None  # melez: karede çok aday varsa (kuş sürüsü) yalnız bizim bulduğu tespitleri düşürür
         self.night = None  # melez: gecede eşik altında kalan ama yer değiştiren bizim tespitleri ekler
         self.gate = None  # melez: düşük güven kapısı (ör. yalnız bizim bulduğu çok büyük kutuları atar)
+        self.look = None  # melez: izlenen hedef kaybolunca yakından ikinci bakış (src/drone/second_look.py)
         if args.hybrid:
             from drone.hybrid import FlockFilter, LowConfGate, NightMoverFilter, StaticFilter, YoloDetector
             self.yolo = YoloDetector(args.hybrid, conf=args.yolo_conf, imgsz=args.yolo_imgsz, max_area=args.max_area if args.max_area > 0 else None)
@@ -107,6 +108,8 @@ class GCS:
             self.flock = FlockFilter.from_spec(args.flock)
             self.night = NightMoverFilter.from_spec(args.night_mover)
             self.gate = LowConfGate.from_spec(args.gate)
+            from drone.second_look import SecondLook, yolo_look
+            self.look = SecondLook.from_spec(args.second_look, yolo_look(self.yolo))
         classes = self.det.clf.classes
         self.bird_idx = classes.index("bird") if "bird" in classes else None
         k, n = (int(x) for x in args.temporal.split("/"))
@@ -122,7 +125,8 @@ class GCS:
         self.log(f"Sistem hazır. Model: {Path(args.run).name} (0,59 MB), CPU, "
                  f"{args.threads} iş parçacığı, eşik {args.threshold:.2f}"
                  + (f" | melez: YOLO11n {Path(args.hybrid).parent.parent.name}, giriş {args.yolo_imgsz} px, "
-                    f"güven ≥ {args.yolo_conf:.2f}" + (f", kapı {args.gate}" if args.gate else "") if args.hybrid else "")
+                    f"güven ≥ {args.yolo_conf:.2f}" + (f", kapı {args.gate}" if args.gate else "")
+                    + (f", ikinci bakış {args.second_look}" if args.second_look else "") if args.hybrid else "")
                  + f" | onay {args.temporal}", "accent")
         self.center_window()
         self.tick()
@@ -327,6 +331,8 @@ class GCS:
                 self.static.reset()
             if self.gate is not None:
                 self.gate.reset()
+            if self.look is not None:
+                self.look.reset()
             if self.flock is not None:
                 self.flock.reset()
             if self.night is not None:
@@ -422,6 +428,8 @@ class GCS:
             self.static.reset()
         if self.gate is not None:
             self.gate.reset()
+        if self.look is not None:
+            self.look.reset()
         if self.flock is not None:
             self.flock.reset()
         if self.night is not None:
@@ -498,6 +506,7 @@ class GCS:
                          ours_only_threshold(self.args.ours_only_min, self.det.gen.cam_moving))
             if self.gate is not None:
                 fused = self.gate(fused, frame.shape[0] * frame.shape[1], self.det.box_activity)
+            before = fused
             if self.static is not None:
                 fused = self.static(fused, self.det.gen.cam_moving, self.det.box_activity)
             if self.night is not None:
@@ -506,6 +515,8 @@ class GCS:
                                    self.det.gen.cam_moving)
             if self.flock is not None:
                 fused = self.flock(fused, self.det.timings)
+            if self.look is not None:
+                fused = self.look(frame, fused, before)
             for fb, _, src in fused:
                 det_src[tuple(fb)] = src
                 if src == "ikisi":  # kutu YOLO'nun; olasılıklar eşleşen bizim tespitten
@@ -803,6 +814,10 @@ def main():
     ap.add_argument("--temporal", default="2/5",
                     help="zamansal onay k/n: son n karenin en az k'sında görülen tespit onaylanır (önceki 3/5; 2/5 ile "
                          "ilk onay ortalama 3,3 yerine 2,3 karede)")
+    ap.add_argument("--second-look", default="320:0.5",
+                    help="melez: izlenen hedef kaybolunca yakından ikinci bakış, kırpıntı:güven (kapatmak için: "
+                         "--second-look=). Benzetimli hava ortalama duyarlılığı 0,873 -> 0,880, yanlış alarm 0,140 -> "
+                         "0,148; gerçek gece Anti-UAV 0,899 -> 0,903, yanlış alarm 0,026 -> 0,044")
     ap.add_argument("--gate", default="bizim:0.05",
                     help="melez: düşük güven kapısı; bizim:0.05 = yalnız bizim sistemin bulduğu, kare alanının %%5'inden "
                          "büyük kutular atılır (yağmur/kar ağları; benzetimli yağmur yanlış alarmı 0,286 -> 0,208, "

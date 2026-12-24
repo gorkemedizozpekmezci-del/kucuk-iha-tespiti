@@ -87,7 +87,7 @@ class YoloSystem:
 class HybridSystem:
     """Melez: bizim sistem + YOLO11n (src/drone/hybrid.py:fuse)."""
 
-    def __init__(self, ours, weights, conf, device, ours_only_min=None, static="", flock="", night="", imgsz=640, cond_spec="", bird_margin=None, max_area=None, yolo2="", gate=""):
+    def __init__(self, ours, weights, conf, device, ours_only_min=None, static="", flock="", night="", imgsz=640, cond_spec="", bird_margin=None, max_area=None, yolo2="", gate="", second_look=""):
         from drone.hybrid import (ConditionYolo, DualYolo, FlockFilter, LowConfGate, NightMoverFilter, StaticFilter,
                                   YoloDetector)
         self.ours, self.ours_only_min = ours, ours_only_min
@@ -96,6 +96,8 @@ class HybridSystem:
         self.yolo = DualYolo.from_spec(self.yolo, yolo2, device)  # kutu sınırı yalnız birinci (1280) modelde
         self.static = StaticFilter.from_spec(static)
         self.gate = LowConfGate.from_spec(gate)
+        from drone.second_look import SecondLook, yolo_look
+        self.look = SecondLook.from_spec(second_look, yolo_look(self.yolo))
         self.flock = FlockFilter.from_spec(flock)
         self.night = NightMoverFilter.from_spec(night)
         self.name = (f"melez ({ours.name} + YOLO {Path(weights).parent.parent.name}, conf {conf}"
@@ -108,12 +110,15 @@ class HybridSystem:
                      + (f", sabit nesne süzgeci {static}" if static else "")
                      + (f", sürü kuralı {flock}" if flock else "")
                      + (f", gece hareketli {night}" if night else "")
-                     + (f", düşük güven kapısı {gate}" if gate else "") + ")")
+                     + (f", düşük güven kapısı {gate}" if gate else "")
+                     + (f", ikinci bakış {second_look}" if second_look else "") + ")")
 
     def reset(self):
         self.ours.reset()
         if self.gate is not None:
             self.gate.reset()
+        if self.look is not None:
+            self.look.reset()
         if self.static is not None:
             self.static.reset()
         if self.flock is not None:
@@ -130,12 +135,15 @@ class HybridSystem:
         fused = fuse(ours, self.yolo(frame, gen.condition if gen.vis is not None else None), oom)
         if self.gate is not None:
             fused = self.gate(fused, frame.shape[0] * frame.shape[1], self.ours.det.box_activity)
+        before = fused
         if self.static is not None:
             fused = self.static(fused, moving, self.ours.det.box_activity)
         if self.night is not None:
             fused = self.night(fused, getattr(self.ours.det, "weak_dets", []), oom, moving)
         if self.flock is not None:
             fused = self.flock(fused, self.ours.det.timings)
+        if self.look is not None:
+            fused = self.look(frame, fused, before)
         return [(b, s) for b, s, _ in fused]
 
 
@@ -327,6 +335,7 @@ def main():
     ap.add_argument("--flock", default="", help="melez: sürü kuralı, ör. det:4 ya da aday:5/5 (boş = kapalı)")
     ap.add_argument("--night-mover", default="", help="melez: gece yer değiştiren zayıf tespitler, ör. 25/5 (boş = kapalı)")
     ap.add_argument("--gate", default="", help="melez: düşük güven kapısı (src/drone/hybrid.py:LowConfGate), ör. iz:10+bizim:0.05")
+    ap.add_argument("--second-look", default="", help="melez: izlenen hedef kaybolunca yakından ikinci bakış, kırpıntı:güven[:kare[:ardışık]], ör. 320:0.5 (boş = kapalı)")
     ap.add_argument("--static-filter", default="", help="melez: sabit nesne süzgeci pencere/en az görülme, ör. 25/5 (boş = kapalı)")
     ap.add_argument("--temporal", default="", help="zamansal doğrulama k/n, ör. 3/5 (yalnız video kümelerine uygulanır)")
     ap.add_argument("--trk-videos", default="video03,video05,video13,video16,video19,video20")
@@ -340,7 +349,7 @@ def main():
         if args.system == "hybrid":
             system = HybridSystem(system, args.weights, args.conf, args.device, args.ours_only_min, args.static_filter,
                                   args.flock, args.night_mover, args.yolo_imgsz, args.yolo_cond, args.bird_margin, args.max_area, args.yolo2,
-                                  args.gate)
+                                  args.gate, args.second_look)
     else:
         system = YoloSystem(args.weights, args.conf, args.device, args.yolo_imgsz)
     video_system = system
