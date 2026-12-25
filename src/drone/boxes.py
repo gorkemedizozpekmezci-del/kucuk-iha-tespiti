@@ -12,14 +12,27 @@ def iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
+def nms_iter(boxes, scores, iou_thr=0.3):
+    """nms'in tembel sürümü: tutulan indeksleri skor sırasıyla tek tek verir; kota dolunca çağıran durabilir."""
+    order = np.argsort(scores)[::-1]
+    b = np.asarray(boxes, np.float64)[order]
+    x1, y1, x2, y2 = b[:, 0], b[:, 1], b[:, 0] + b[:, 2], b[:, 1] + b[:, 3]
+    area = b[:, 2] * b[:, 3]
+    alive = np.ones(len(order), bool)
+    for k in range(len(order)):
+        if not alive[k]:
+            continue
+        yield int(order[k])
+        iw = np.maximum(0, np.minimum(x2[k], x2) - np.maximum(x1[k], x1))
+        ih = np.maximum(0, np.minimum(y2[k], y2) - np.maximum(y1[k], y1))
+        inter = iw * ih
+        union = area[k] + area - inter
+        alive &= ~(np.divide(inter, union, out=np.zeros_like(inter), where=union > 0) > iou_thr)
+
+
 def nms(boxes, scores, iou_thr=0.3):
     """Skoru yüksek kutuyu tut, onunla fazla örtüşenleri at. Tutulan indeksleri döndürür."""
-    order = np.argsort(scores)[::-1]
-    keep = []
-    for i in order:
-        if all(iou(boxes[i], boxes[j]) <= iou_thr for j in keep):
-            keep.append(int(i))
-    return keep
+    return list(nms_iter(boxes, scores, iou_thr)) if len(boxes) else []
 
 
 def expand_box(box, pad_ratio, min_size, img_w, img_h):

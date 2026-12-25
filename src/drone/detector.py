@@ -18,6 +18,7 @@ from .boxes import iou, scale_box
 from .candidates import CandidateGenerator
 from .crops import crop_patch
 from .model import DroneNet
+from .parallel import pool
 
 
 @dataclass
@@ -276,7 +277,8 @@ class Detector:
             # böylece min_size / bağlam eğitimdeki gibi 960 px genişliğe göre olur
             src_img = cv2.resize(frame, (int(round(W * scale)), int(round(H * scale))), interpolation=cv2.INTER_LINEAR)
             cboxes = [tuple(int(round(v * scale)) for v in b) for b in boxes]
-        crops = [crop_patch(src_img, b, c["pad_ratio"], c["min_size"], c["out_size"])[0] for b in cboxes]
+        # kırpıntılar iş parçacıklarına bölünür: büyük kutuların küçültülmesi (INTER_AREA) sürenin çoğunu alıyor
+        crops = list(pool().map(lambda b: crop_patch(src_img, b, c["pad_ratio"], c["min_size"], c["out_size"])[0], cboxes))
         blob = to_blob(crops) if crops else np.zeros((0, 3, 64, 64), np.float32)
         t2 = time.perf_counter()
         self.active_clf = self.cond_clf.get(self.gen.condition, self.clf) if self.gen.vis is not None else self.clf

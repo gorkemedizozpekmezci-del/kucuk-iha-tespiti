@@ -92,8 +92,9 @@ def yolo_look(yolo, imgsz=640):
     det = getattr(yolo, "default", yolo)
 
     def detect(frame, x0, y0, side):
-        r = det.model.predict(frame[y0:y0 + side, x0:x0 + side], imgsz=imgsz, conf=0.1, device=det.device,
-                              verbose=False)[0]
+        with det.lock:
+            r = det.model.predict(frame[y0:y0 + side, x0:x0 + side], imgsz=imgsz, conf=0.1, device=det.device,
+                                  verbose=False)[0]
         out = []
         for (x1, y1, x2, y2), c, s in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.cls.cpu().numpy(),
                                           r.boxes.conf.cpu().numpy()):

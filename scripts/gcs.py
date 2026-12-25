@@ -26,6 +26,7 @@ import sys
 import time
 import tkinter as tk
 from collections import deque
+from concurrent.futures import wait
 from pathlib import Path
 from tkinter import filedialog, simpledialog, ttk
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from demo import IMG_EXT, VID_EXT, Source, is_stream, side_panels  # noqa: E402
 from drone.detector import Detector  # noqa: E402
+from drone.parallel import pool  # noqa: E402
 from drone.temporal import TemporalFilter  # noqa: E402
 from drone.tracking import ACTIVE_WITHIN, Tracker, center  # noqa: E402
 from drone.visibility import LABELS, Visibility  # noqa: E402
@@ -115,6 +117,9 @@ class GCS:
         k, n = (int(x) for x in args.temporal.split("/"))
         self.tf, self.tracker = TemporalFilter(n, k), Tracker(kalman=not args.no_kalman)
         self.source = self.it = self.job = self.writer = None
+        self.due = 0.0  # sıradaki karenin oynatma zamanı (schedule_next)
+        self.ticks = deque(maxlen=30)  # ekrana basılan karelerin zamanı (gerçek kare hızı)
+        self.ahead = None  # arka planda hazırlanan sonraki kare (yalnız video dosyası)
         self.kind = self.value = None
         self.paused, self.frame_idx, self.n_read, self.times = False, 0, 0, deque(maxlen=30)
         self.last_frame, self.log_file, self.blink = None, None, False
@@ -418,6 +423,7 @@ class GCS:
         self.paused = not self.paused
         self.pause_btn.configure(text="Sürdür (Boşluk)" if self.paused else "Duraklat (Boşluk)")
         self.log("Duraklatıldı" if self.paused else "Sürdürüldü", "muted")
+        self.ticks.clear()
         if not self.paused:
             self.schedule(1)
 
@@ -451,6 +457,8 @@ class GCS:
         if self.sim is not None:
             self.sim.reset()
         self.times.clear()
+        self.ticks.clear()
+        self.due = 0.0
         self.pause_btn.configure(text="Duraklat (Boşluk)")
         self.sys["Kaynak"].configure(text=src.name[:34])
         self.log(f"Kaynak açıldı: {src.name} ({src.fps:.0f} kare/sn)", "accent")
@@ -460,6 +468,9 @@ class GCS:
         if self.job is not None:
             self.root.after_cancel(self.job)
             self.job = None
+        if self.ahead is not None:  # okuma sürerken kaynak kapatılmasın
+            wait([self.ahead])
+            self.ahead = None
         if self.source is not None:
             self.source.close()
         self.source = self.it = None
@@ -482,13 +493,42 @@ class GCS:
         self.root.destroy()
 
     # ---------- işleme ----------
+    def _read(self, n, sim):
+        """n. kareyi oku, gerekiyorsa benzetimi uygula -> (kare, uygulanan benzetim, atlanacak mı)."""
+        frame, _, _ = next(self.it)
+        if sim is None:
+            return frame, None, False
+        if not getattr(sim, "keep", lambda i: True)(n):
+            return frame, sim, True
+        return sim(frame), sim, False
+
+    def _read_ahead(self, n, sim):
+        """_read + kareler arası durum tutmayan işler (ekran boyutuna küçültme, YOLO): önceki kare işlenirken yapılır."""
+        frame, sim, skip = self._read(n, sim)
+        if skip:
+            return frame, sim, skip, None, None
+        view = self.fit(frame)
+        return frame, sim, skip, view, self.yolo(frame) if self.yolo is not None else None
+
+    def next_frame(self):
+        """Sıradaki kare -> (kare, benzetim, atlanacak mı, ekran görüntüsü, YOLO sonucu); son ikisi None olabilir. Video dosyasında bir sonraki kare,
+        bu kare işlenirken arka planda hazırlanır; canlı kaynakta önceden okunmaz (en yeni kare istenir).
+        Kaynak bitince StopIteration."""
+        live = self.source is not None and self.source.kind in ("camera", "stream")
+        job, self.ahead = self.ahead, None
+        item = job.result() if job is not None else (*self._read(self.n_read + 1, self.sim), None, None)
+        self.n_read += 1
+        if not live:
+            self.ahead = pool().submit(self._read_ahead, self.n_read + 1, self.sim)
+        return item
+
     def step(self):
         self.job = None
         if self.it is None or self.paused:
             return
         t_start = time.perf_counter()
         try:
-            frame, _, _ = next(self.it)
+            frame, sim, skip, view, ydets = self.next_frame()
         except StopIteration:
             self.it = None
             if self.source is not None and self.source.kind in ("camera", "stream"):
@@ -497,25 +537,32 @@ class GCS:
                 self.log("Kaynak sona erdi (R: baştan, O: başka video)", "muted")
             self.update_status()
             return
-        self.n_read += 1
-        if self.sim is not None and not getattr(self.sim, "keep", lambda i: True)(self.n_read):
-            self.schedule(max(1, int(1000 / self.source.fps)))  # düşük kare hızı benzetimi: bu kare atlanır
+        if skip or sim is not self.sim:  # düşük kare hızı benzetimi ya da benzetim yeni değişti: bu kare atlanır
+            self.schedule_next(t_start)
             return
-        self.process(frame)
-        self.schedule(max(1, int(1000 * (1 / self.source.fps - (time.perf_counter() - t_start)))))
+        self.process(frame, sim_done=True, view=view, ydets=ydets)
+        self.schedule_next(t_start)
 
-    def process(self, frame):
-        if self.sim is not None:
+    def schedule_next(self, t_start):
+        """Kaynağın hızında oynat: sıradaki karenin zamanı bir kare süresi ileri alınır; geride kalınca en çok 0,2 sn'lik
+        gecikme beklemeden kapatılır (kareler atlanmaz, işlem yetişmezse video yavaş oynar)."""
+        self.due = max(self.due, t_start - 0.2) + 1 / self.source.fps
+        self.schedule(max(1, int(1000 * (self.due - time.perf_counter()))))
+
+    def process(self, frame, sim_done=False, view=None, ydets=None):
+        if self.sim is not None and not sim_done:
             frame = self.sim(frame)
         prev = self.det.gen.prev_gray
         t0 = time.perf_counter()
+        # YOLO sonucu önceden hazır değilse (canlı kaynak, ilk kare) bizim yöntemle eş zamanlı çalışır
+        yolo_job = pool().submit(self.yolo, frame) if self.yolo is not None and ydets is None else None
         dets, probs, boxes = self.det(frame, self.tracker.hints() if self.args.hints else None)
         det_probs = {tuple(d.box): d.probs for d in dets}  # izlere üç sınıf olasılığını taşımak için
         det_src = {}
         if self.yolo is not None:  # melez: iki sistemin tespitleri birleştirilir
             from drone.evaluate import is_hit
             from drone.hybrid import fuse, ours_only_threshold
-            fused = fuse([(d.box, d.prob) for d in dets], self.yolo(frame),
+            fused = fuse([(d.box, d.prob) for d in dets], ydets if yolo_job is None else yolo_job.result(),
                          ours_only_threshold(self.args.ours_only_min, self.det.gen.cam_moving))
             if self.gate is not None:
                 fused = self.gate(fused, frame.shape[0] * frame.shape[1], self.det.box_activity)
@@ -562,8 +609,9 @@ class GCS:
             else:
                 self.log(f"HEDEF-{tr.id} izden düştü | izlenme {tr.duration:.1f} sn | en yüksek güven "
                          f"{self.pct(tr, tr.max_prob)}", "muted", t)
+        self.ticks.append(time.perf_counter())
         self.last_frame = frame
-        vis = self.draw(frame, boxes, probs, t)
+        vis = self.draw(frame, boxes, probs, t, view)
         if self.v_panels.get():
             vis = np.hstack([vis, side_panels(self.det, prev, vis.shape[0])])
         self.record(vis)
@@ -573,11 +621,17 @@ class GCS:
         self.update_system(frame)
         self.update_status()
 
-    def draw(self, frame, boxes, probs, t):
-        bw, bh = self.box
-        s = min(bw / frame.shape[1], bh / frame.shape[0])
-        W, H = int(round(frame.shape[1] * s)), int(round(frame.shape[0] * s))
-        vis = cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA)
+    def fit(self, frame):
+        """Kareyi video alanına sığdır."""
+        s = min(self.box[0] / frame.shape[1], self.box[1] / frame.shape[0])
+        return cv2.resize(frame, (int(round(frame.shape[1] * s)), int(round(frame.shape[0] * s))),
+                          interpolation=cv2.INTER_AREA)
+
+    def draw(self, frame, boxes, probs, t, view=None):
+        """view: fit(frame) önceden hesaplandıysa (üstüne çizilir)."""
+        s = min(self.box[0] / frame.shape[1], self.box[1] / frame.shape[0])
+        vis = self.fit(frame) if view is None else view
+        H, W = vis.shape[:2]
         fs = 0.48 * max(1.0, W / 960)  # yazı boyutu video alanıyla büyür
         sb = lambda b: tuple(v * s for v in b)  # noqa: E731
 
@@ -636,7 +690,12 @@ class GCS:
         w.write(vis if (vis.shape[1], vis.shape[0]) == size else cv2.resize(vis, size))
 
     def show(self, vis):
-        self._photo = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)))
+        rgb = cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)
+        img = Image.frombuffer("RGB", (rgb.shape[1], rgb.shape[0]), rgb, "raw", "RGB", 0, 1)  # kopyasız
+        if self._photo is not None and (self._photo.width(), self._photo.height()) == img.size:
+            self._photo.paste(img)  # aynı boyutta mevcut resmi güncellemek yenisini oluşturmaktan hızlı
+            return
+        self._photo = ImageTk.PhotoImage(img)
         self.video.configure(image=self._photo)
 
     def show_placeholder(self, text):
@@ -738,7 +797,9 @@ class GCS:
         tm = self.det.timings
         m = float(np.mean(self.times)) if self.times else 0
         self.sys["Çözünürlük"].configure(text=f"{frame.shape[1]} x {frame.shape[0]}")
-        self.sys["Hız"].configure(text=f"{1 / m:.0f} FPS ({1000 * m:.1f} ms/kare)" if m else "-")
+        span = self.ticks[-1] - self.ticks[0] if len(self.ticks) > 1 else 0
+        self.sys["Hız"].configure(text=(f"{(len(self.ticks) - 1) / span:.0f} FPS" if span else "-")
+                                  + (f" (tespit {1000 * m:.0f} ms)" if m else ""))
         self.sys["Aday / kare"].configure(text=str(tm.get("n_aday", "-")))
         self.sys["Aday aşaması"].configure(text=f"{1000 * tm.get('aday', 0):.1f} ms")
         self.sys["Kırpma + CNN"].configure(text=f"{1000 * (tm.get('kırpma', 0) + tm.get('cnn', 0)):.1f} ms")
@@ -831,10 +892,11 @@ def main():
                     help="melez: izlenen hedef kaybolunca yakından ikinci bakış, kırpıntı:güven (kapatmak için: "
                          "--second-look=). Benzetimli hava ortalama duyarlılığı 0,873 -> 0,880, yanlış alarm 0,140 -> "
                          "0,148; gerçek gece Anti-UAV 0,899 -> 0,903, yanlış alarm 0,026 -> 0,044")
-    ap.add_argument("--gate", default="bizim:0.05",
-                    help="melez: düşük güven kapısı; bizim:0.05 = yalnız bizim sistemin bulduğu, kare alanının %%5'inden "
-                         "büyük kutular atılır (yağmur/kar ağları; benzetimli yağmur yanlış alarmı 0,286 -> 0,208, "
-                         "masaüstü testinde onaylı yanlış 77 -> 58, duyarlılık değişmedi). iz:10 = 0,35 altı YOLO "
+    ap.add_argument("--gate", default="bizim:0.005",
+                    help="melez: düşük güven kapısı; bizim:0.005 = yalnız bizim sistemin bulduğu, kare alanının %%0,5'inden "
+                         "büyük kutular atılır (yan yana yağmur çizgileri tek büyük cisim sanılıyor). Önceki sınır 0.05'e "
+                         "göre yoğun yağmurda yanlış alarm 0,286 -> 0,252, tek görüntülerde 0,135 -> 0,105; bedeli yakın "
+                         "çekim Mendeley drone'larında duyarlılık 0,905 -> 0,897. iz:10 = 0,35 altı YOLO "
                          "kutusu yalnız son 10 karede yakınında güçlü tespit varsa kalır. '+' ile birleşir. Boş (\"\") = kapalı")
     ap.add_argument("--max-area", type=float, default=0.2,
                     help="melez: kare alanının bu oranından büyük YOLO drone kutuları atılır (dikey çekimde ağaç dallarına "

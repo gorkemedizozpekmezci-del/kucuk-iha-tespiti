@@ -10,12 +10,14 @@ Her iki kaynak da aynı adımlardan geçer:
   -> bağlı bileşenler -> alan/oran filtresi -> NMS
 """
 from dataclasses import dataclass
+from itertools import islice
 
 import cv2
 import numpy as np
 
-from .boxes import iou, nms
+from .boxes import iou, nms_iter
 from .camera_motion import CameraMotion
+from .parallel import pool
 from .preprocess import preprocess
 from .visibility import Visibility
 
@@ -179,14 +181,14 @@ def components_to_candidates(mask, resp, source, fcfg):
     out = []
     box_max = fcfg.get("max_box_frac")
     box_max = None if box_max is None else box_max * mask.shape[0] * mask.shape[1]
-    for i in range(1, n):  # 0 = arka plan
-        x, y, w, h, area = stats[i]
-        if area < fcfg["min_area"] or area > fcfg["max_area"]:
-            continue
-        if box_max is not None and w * h > box_max:
-            continue
-        if max(w, h) / max(min(w, h), 1) > fcfg["max_aspect"]:
-            continue
+    ws, hs, areas = stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT], stats[:, cv2.CC_STAT_AREA]
+    ok = (areas >= fcfg["min_area"]) & (areas <= fcfg["max_area"])
+    if box_max is not None:
+        ok &= ws * hs <= box_max
+    ok &= np.maximum(ws, hs) / np.maximum(np.minimum(ws, hs), 1) <= fcfg["max_aspect"]
+    ok[0] = False  # 0 = arka plan
+    for i in np.flatnonzero(ok):
+        x, y, w, h, _ = stats[i]
         score = float(resp[y:y + h, x:x + w][labels[y:y + h, x:x + w] == i].max())
         out.append(Candidate((int(x), int(y), int(w), int(h)), score, source))
     return out
@@ -250,8 +252,8 @@ class CandidateGenerator:
     def __call__(self, frame):
         """Aday listesi ve ölçek döndürür (kutular işlenmiş görüntü koordinatlarındadır)."""
         gray, scale = preprocess(frame, self.cfg["preprocess"])
-        if self.cam is not None:  # ham (uyarlanmamış) kareyle
-            self.cam_moving = self.cam.update(gray)
+        # kamera hareketi ham (uyarlanmamış) kareyle, ayrı iş parçacığında; sonucu hareket adaylarından önce beklenir
+        cam_job = pool().submit(self.cam.update, gray) if self.cam is not None else None
         polarity = self.cfg["tophat"]["polarity"]
         if self.vis is not None:  # kötü hava / düşük ışık uyarlaması
             gray, self.condition = self.vis(gray, frame)
@@ -278,6 +280,8 @@ class CandidateGenerator:
                 resp = tophat_response(g, tcfg["se_size"], polarity)
                 cands += self._from_response(resp, tcfg, "tophat", s, factor=2 ** level, tag=f"tophat{level}")
 
+        if cam_job is not None:
+            self.cam_moving = cam_job.result()
         mcfg = self.cfg["motion"]
         if (mcfg["enabled"] and self.prev_gray is not None and self.prev_gray.shape == gray.shape
                 and not self.cam_moving):  # kamera hareket ederken kare farkı her yerde büyük: yalnız top-hat
@@ -299,13 +303,12 @@ class CandidateGenerator:
         fcfg = self.cfg["filter"]
         thr, cap, mq = fcfg["nms_iou"], fcfg["max_candidates"], fcfg.get("motion_quota", 0)
 
-        def ranked(cs):
-            keep = nms([c.box for c in cs], np.array([c.score for c in cs]), thr) if cs else []
-            return [cs[i] for i in keep]
+        def ranked(cs):  # tembel: kota dolunca kalan adaylar için örtüşme hesaplanmaz
+            return (cs[i] for i in nms_iter([c.box for c in cs], np.array([c.score for c in cs]), thr)) if cs else ()
 
         if not mq:
-            return ranked(cands)[:cap]
-        mot = ranked([c for c in cands if c.source == "motion"])[:mq]
+            return list(islice(ranked(cands), cap))
+        mot = list(islice(ranked([c for c in cands if c.source == "motion"]), mq))
         sel = list(mot)
         for c in ranked([c for c in cands if c.source != "motion"]):
             if len(sel) >= cap:

@@ -197,6 +197,7 @@ class LowConfGate:
     isabet, yarısı yanlış alarmdı; isabetler çoğunlukla aynı drone'un güçlü tespitlerinin arasında kalıyordu.
     max_ours: yalnız bizim sistemin bulduğu ("bizim") kutunun kare alanına oranı için üst sınır (None = kapalı).
     Ayar verisinde karenin %5'inden büyük yalnız-bizim kutularının 258'i yanlış alarm, 2'si isabetti (yağmur / kar).
+    Sınır sonra %0,5'e indirildi: ayar verisinde yoğun yağmurda yanlış alarm 0,087 -> 0,033, duyarlılık 0,933 -> 0,931.
     """
 
     def __init__(self, high=0.35, track=None, motion=None, abs_keep=2.0, max_ours=None, dist_ratio=3.0, min_dist=30):
@@ -273,6 +274,7 @@ class YoloDetector:
 
     def __init__(self, weights, conf=0.25, device=None, imgsz=640, bird_margin=None, max_area=None):
         import os
+        import threading
 
         import cv2
         os.environ.setdefault("YOLO_AUTOINSTALL", "False")
@@ -281,6 +283,7 @@ class YoloDetector:
         from ultralytics import YOLO
         cv2.setNumThreads(n)  # Ultralytics içe aktarılırken OpenCV'yi tek iş parçacığına indiriyor; bizim hat yavaşlamasın
         self.model = YOLO(str(weights))
+        self.lock = threading.Lock()  # model aynı anda iki iş parçacığından (ör. ikinci bakış) çağrılmasın
         self.conf, self.device, self.imgsz = conf, device, imgsz
         names = self.model.names
         self.drone_cls = next((k for k, v in names.items() if v == "drone"), 0)
@@ -289,7 +292,8 @@ class YoloDetector:
         self.max_area = max_area
 
     def __call__(self, frame, condition=None):
-        r = self.model.predict(frame, imgsz=self.imgsz, conf=self.conf, device=self.device, verbose=False)[0]
+        with self.lock:
+            r = self.model.predict(frame, imgsz=self.imgsz, conf=self.conf, device=self.device, verbose=False)[0]
         out, birds = [], []
         amax = None if self.max_area is None else self.max_area * frame.shape[0] * frame.shape[1]
         for (x1, y1, x2, y2), c, s in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.cls.cpu().numpy(),
