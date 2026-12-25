@@ -31,3 +31,5 @@ data/yolo_gercek_ince.yaml
 data/e2e_antiuav_val/
 data/yolo_zor1280/
 data/yolo_gercek_zor1280.yaml
+data/yolo_zayif/
+data/yolo_zayif.yaml

@@ -1,6 +1,6 @@
 """Gerçek gece / yağmur / hava aracı verisinden YOLO eğitim seti (sınıflar: 0 drone, 1 bird).
 
-Kaynaklar (data/raw altında; indirme ve seçim: README "Ek veri setleri"):
+Kaynaklar (data/raw altında; indirme ve seçim: README "Veri"):
   - Anti-UAV300 (RGB yarısı, MIT): yerdeki kameradan gündüz ve gece drone videoları, 1920x1080.
     Kendi train / val / test bölümü aynen kullanılır; test bölümü eğitime hiç girmez (gerçek gece testi).
     Gece videolarından daha sık kare alınır (eksik olduğumuz koşul).

@@ -9,7 +9,9 @@ YZM209 – Sayısal Görüntü İşleme, 2026-2027 Güz · Görkem Ediz Özpekme
    **ve** ardışık kare farkı) → sigma eşikleme → açma/kapama → bağlı bileşenler → NMS → kare başına en çok 20 aday.
 2. **Sınıflandırma (hafif CNN):** her aday 64×64 kırpılıp *drone / kuş / arka plan* olarak sınıflandırılır
    (146 bin parametre, **0,59 MB**, OpenCV DNN ile çıkarım).
-3. **Son işlemler:** yakın tespitleri birleştirme, videoda hareket oranı koşulu ve zamansal doğrulama (son 5 karenin 3'ü).
+3. **Son işlemler:** yakın tespitleri birleştirme, videoda hareket oranı koşulu ve zamansal doğrulama (H4 ölçümlerinde son 5
+   karenin 3'ü, güncel yer kontrol istasyonunda 2'si).
+4. **İsteğe bağlı melez mod:** YOLO11n ile birleştirme; ekran kartlı bilgisayarda en yüksek yakalama.
 
 ![Tespit hattı aşama aşama](docs/figures/asamalar.png)
 
@@ -19,12 +21,20 @@ YZM209 – Sayısal Görüntü İşleme, 2026-2027 Güz · Görkem Ediz Özpekme
 
 Ayrıntılar, ablasyonlar ve tüm tablolar: [docs/deney_notlari.md](docs/deney_notlari.md).
 
+**Güncel sistem (25 Aralık 2026), melez mod:** takip videolarında drone'ların %93'ünü, gerçek gece ve gündüz videolarında (Anti-UAV)
+%90–91'ini buluyor; yapay kötü havada 13 koşulun ortalaması %88. Ayrıntı: [Melez mod](#melez-mod-bizim-sistem--yolo11n-isteğe-bağlı).
+Aşağıdaki H1–H5 tablosu önerideki hedefler içindir ve ilk modelle (`cnn3mb`) ölçüldü.
+
+> **Test verisi hakkında:** DUT'un eğitim ve test bölümleri ayrı dosyalardır ama kısmen aynı yerlerde çekilmiştir (takip videoları
+> 11–19, test görüntülerinin ~%67'si). DUT testi ortak ve farklı sahnelere ayrılınca farklı sahnelerde sonuç düşmedi (melez
+> 0,934 / 0,926). Ayrıntı: deney notlarında "Eğitim ve test sahnelerinin örtüşmesi (DUT)".
+
 | Hedef | Ölçüt | Sonuç |
 |---|---|---|
 | H1 veri | ≥ 3.000 kırpıntı, %70/15/15 | 64.473 kırpıntı (DUT, FBD-SV-2024, Mendeley); video / benzerlik grubu bazında bölüm |
 | H2 aday üretimi | test videolarındaki drone'ların ≥ %90'ı adayla yakalanır, ≤ 20 aday/kare | **Kısmen.** Gökyüzü önünde (sade arka plan) %92,3 (DUT val), takip videolarında %98–100; tüm drone'lar için %60,8 (DUT val). Bina / ağaç önündeki drone'lar hedefi düşürüyor. 19,1 aday/kare |
 | H3 hafif CNN | drone F1 ≥ 0,90, model < 10 MB | drone F1 0,905 (3 sınıf), 0,59 MB |
-| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); tüm hava ayarıyla 52 / 33 FPS; düşük kaliteli kamerada (yapay JPEG, 240p, bulanıklık, gürültü, düşük kare hızı) çalışıyor, 360p güvenlik kamerası akışında tek iş parçacığıyla 39 FPS; YOLO11n tek görüntüde ve (kötü hava eğitimiyle) gece / kar / yağmurda önde; hareket kotasıyla sabit kameralı videolarda (0,856 / 0,774) ve bina / ağaç önünde bizim sistem önde (aşağıda); isteğe bağlı melez mod (bizim + YOLO11n) neredeyse her koşulda en yüksek duyarlılık, daha yavaş |
+| H4 uçtan uca | CPU 640×480 ≥ 15 FPS, YOLO ile karşılaştırma | 48 FPS (4 iş parçacığı), 33 FPS (1 iş parçacığı); tüm hava ayarıyla 52 / 33 FPS; düşük kaliteli kamerada (yapay JPEG, 240p, bulanıklık, gürültü, düşük kare hızı) çalışıyor, 360p güvenlik kamerası akışında tek iş parçacığıyla 39 FPS; YOLO11n tek görüntüde ve (kötü hava eğitimiyle) gece / kar / yağmurda önde; hareket kotasıyla sabit kameralı videolarda (0,856 / 0,774) ve bina / ağaç önünde bizim sistem önde (aşağıda); isteğe bağlı melez mod (bizim + YOLO11n) en yüksek duyarlılık (aşağıda), ekran kartı ister |
 | H5 çözümleme, demo | hata türleri, demo videosu, yeniden üretilebilir depo | [hata çözümlemesi](docs/figures/hata_cozumlemesi.md), `scripts/demo.py` / `demo.bat`, bu depo |
 
 **YOLO11n ile karşılaştırma** (aynı veri ve bölümlerle eğitildi, aynı eşleşme kuralıyla ölçüldü). Eşleşme kuralı:
@@ -104,6 +114,9 @@ son madde düşük kaliteli kamera testinde bulunan bir hatanın düzeltmesi, a�
 Adil karşılaştırma için YOLO11n de aynı yolla kötü havaya uyarlandı: temiz modelden başlayıp eğitim görüntülerinin
 %30'una yapay hava eklenerek 15 epoch ince ayar (`scripts/make_yolo_weather_dataset.py`).
 
+Yağmur / kar benzetimi 24 Aralık'ta düzeltildi (720p karelere az yağış düşüyordu); aşağıdaki yağmur ve kar satırları eski
+benzetimledir. Güncel melez sonuçları "Melez mod" bölümünde.
+
 | Koşul (duyarlılık) | Bizim, başlangıç | Bizim, nihai | YOLO11n (temiz veriyle) | YOLO11n (kötü hava eğitimli) |
 |---|---|---|---|---|
 | Temiz | 0,655 | **0,901** | 0,884 | 0,844 |
@@ -129,18 +142,50 @@ Ayrıntılar: [docs/deney_notlari.md](docs/deney_notlari.md) "Kötü hava ve gec
 
 ## Melez mod: bizim sistem + YOLO11n (isteğe bağlı)
 
-Ölçümler iki sistemin birbirini tamamladığını gösterdi: YOLO11n tek karede, gecede ve karda güçlü; bizim sistem kare
-farkı sayesinde sabit kamerada ve bina / ağaç önünde YOLO11n'nin kaçırdığı hareketli drone'ları buluyor. Melez modda
-iki sistem aynı karede çalışır, tespitleri birleştirilir (`src/drone/hybrid.py`), sonra aynı hareket koşulu ve zamansal
-doğrulama uygulanır:
+Ölçümler iki sistemin birbirini tamamladığını gösterdi: YOLO11n tek karede, gecede ve karda güçlü; bizim sistem kare farkı
+sayesinde sabit kamerada ve bina / ağaç önünde YOLO11n'nin kaçırdığı hareketli drone'ları buluyor. Melez modda iki sistem aynı
+karede çalışır (`src/drone/hybrid.py`):
 
-- iki sistemin aynı drone'a verdiği tespitler tek tespit olur (kutu YOLO11n'ninki; kaynak "ikisi de"),
-- yalnız YOLO11n'nin bulduğu tespit olduğu gibi alınır,
-- yalnız bizim sistemin bulduğu tespit, CNN drone olasılığı ≥ 0,9 ise alınır. Melezin yanlış alarmının çoğu bu
-  tespitlerden geliyordu; eşik ayar videolarında (video09, 11, 14) seçildi.
+1. **Birleştirme:** ikisinin de bulduğu drone tek tespit olur (kutu YOLO11n'ninki). Yalnız bizim sistemin bulduğu, CNN olasılığı ≥ 0,7
+   ise alınır; kamera hareket ediyorsa alınmaz.
+2. **Yanlış alarm kuralları:** karenin %20'sinden büyük YOLO kutusu ve %0,5'inden büyük yalnız-bizim kutu atılır (dallar, yağmur
+   çizgileri); aynı yerde duran hareketsiz nesne ve kuş sürüsü kuralları; gecede yer değiştiren zayıf tespitler eklenir.
+3. **Yakından ikinci bakış:** izlenen drone kaybolursa beklendiği yerin çevresi büyütülüp yeniden aranır.
+4. **Zamansal onay:** son 5 karenin 2'sinde görülen tespit onaylanır.
 
-Ana sistem yine bizimkidir (raporun H1–H4 sonuçları); melez, YOLO11n karşılaştırmasından çıkan bir deney ve yer kontrol
-istasyonunda isteğe bağlı bir moddur (`--hybrid`). YOLO11n ağırlıkları (AGPL-3.0) depoda yoktur, yeniden eğitilmelidir.
+YOLO11n; DUT, FBD-SV ve Mendeley'e ek olarak gerçek gece / gündüz verisiyle (Anti-UAV300, FRED, Halmstad) eğitildi ve 1280 piksel girişle
+ince ayarlandı. Eşikler, "önemli olan yakalaması" ilkesiyle ayar verisinde seçildi. Ana sistem yine bizimkidir (H1–H4 sonuçları).
+YOLO11n ağırlıkları (AGPL-3.0) depoda yoktur, yeniden eğitilmelidir.
+
+| Test (güncel ayar) | Duyarlılık | Yanlış alarm |
+|---|---|---|
+| Takip videoları (6 DUT videosu) | 0,930 | 0,140 / kare |
+| Hareketli kamera, video01–04 / 05–08 | 0,760 / 0,975 | 0,012 / 0,041 / kare |
+| DUT test (tek görüntü) | 0,931 | 0,105 / görüntü |
+| Mendeley (yakın çekim) | 0,897 | 0,145 / görüntü |
+| Gerçek gece / gündüz (Anti-UAV) | 0,903 / 0,908 | 0,044 / 0,013 / kare |
+| FBD kuş videoları (drone yok) | – | 2,2 / dk |
+
+| Yapay hava: duyarlılık (yanlış alarm / kare) | Hafif | Orta | Yoğun |
+|---|---|---|---|
+| Temiz | 0,916 (0,121) | | |
+| Sis | 0,898 (0,115) | 0,863 (0,101) | 0,820 (0,145) |
+| Gece | 0,911 (0,168) | 0,872 (0,269) | 0,730 (0,208) |
+| Yağmur | 0,912 (0,105) | 0,911 (0,147) | 0,904 (0,252) |
+| Kar | 0,913 (0,102) | 0,904 (0,119) | 0,889 (0,117) |
+
+**Hız:** yer kontrol istasyonunda 1080p videoda 22, 720p'de ~24 kare/sn (YOLO11n RTX 4060 dizüstü ekran kartında). Zayıf donanımda (tek
+çekirdek, Raspberry Pi gibi) ana sistem kullanılmalı.
+
+**Bilinen sınırlar:** yoğun gece ve sis, 32 pikselden küçük uzak drone, dallar arasındaki kuşlar, yoğun yağmurda yanlış alarm. Aynı
+karede 4 ya da daha çok hareketli nesne varsa yalnız bizim bulduklarımız düşer. Kuş, yaprak ve gece için ayrı bir eğitim denendi: yanlış alarmı
+azalttı ama görülmemiş sahnelerde yakalamayı 0,873'ten 0,838'e düşürdüğü için kullanılmadı.
+
+<details>
+<summary>İlk melez (4–5 Aralık): bizim sistem, YOLO11n ve melez karşılaştırması</summary>
+
+`cnn3mb_tumhava` + kötü hava eğitimli `yolo11n_hava` (640 piksel), yalnız-bizim eşiği 0,9, onay 3/5. Yağmur / kar benzetimi o
+tarihten sonra düzeltildi; bu tablo yukarıdakiyle doğrudan karşılaştırılmaz.
 
 | Ölçüt | Bizim, nihai | YOLO11n (kötü hava eğitimli) | Melez |
 |---|---|---|---|
@@ -155,14 +200,13 @@ istasyonunda isteğe bağlı bir moddur (`--hybrid`). YOLO11n ağırlıkları (A
 | Kuş görüntülerine drone deme (Mendeley) | %13,5 | **%0,6** | %1,3 |
 | Kare başına süre, 640×480 (bizim hat CPU, 4 iş parçacığı) | **19–22 ms (45–52 FPS)** | 24 ms (CPU) / 11 ms (GPU) | 47 ms, 21 FPS (CPU) / 31 ms, 32 FPS (YOLO11n GPU'da) |
 
-Hız notu: melez iki modeli aynı iş parçacığında art arda çalıştırır; YOLO11n burada PyTorch ile çalışıyor (ONNX değil).
-Yalnız CPU'da bile 15 FPS hedefini geçiyor (21 FPS), ama bizim sistemin yaklaşık yarı hızında. Düşük donanımda (tek
-çekirdek, Raspberry Pi gibi) ana sistem bizimki; melez ekran kartlı ya da güçlü işlemcili bir yer istasyonuna uygun.
+</details>
 
-Melez yoğun sis dışında her koşulda en yüksek duyarlılığı veriyor; bedeli YOLO11n'ye göre daha fazla yanlış alarm ve iki modeli birden
-çalıştırmanın getirdiği yavaşlık. Ayrıntılar: deney notlarında "Melez mod".
+Ayrıntılar: deney notlarında "Melez mod", "Yanlış alarmı azaltma" ve sonraki bölümler.
 
 ## Düşük kaliteli kamera ve zayıf donanım
+
+Bu bölüm ilk melezle (5 Aralık) ölçüldü; güncel melezle yeniden ölçülmedi.
 
 Videolar iyi kameralarla (720p / 1080p) çekildiği için güvenlik kamerası ve bilgisayar kamerasının tipik bozulmaları
 aynı test videolarına yapay olarak eklendi (`src/drone/camera.py`, 3 şiddet, tohumlu): JPEG sıkıştırma (kalite 40 / 20
@@ -221,9 +265,9 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 
 ## Hızlı başlangıç (veri seti gerekmez)
 
-Eğitilmiş modeller depoda: `models/cnn3mb/` (temiz hava, raporun H2–H4 sayıları) ve `models/cnn3mb_tumhava/`
-(kötü hava ince ayarı). Demo ve yer kontrol istasyonu varsayılan olarak tüm hava modelini ve `configs/tum_hava.yaml`
-ayarını (görüş uyarlaması açık) kullanır; temiz hava ayarı için `--run models/cnn3mb --config configs/default.yaml`.
+Eğitilmiş modeller depoda: `models/cnn3mb/` (temiz hava, raporun H2–H4 sayıları), `models/cnn3mb_tumhava/` (kötü hava ince
+ayarı), `models/cnn3mb_negatif/` ve `models/cnn3mb_zor2/` (zor örneklerle ince ayar). Demo ve yer kontrol istasyonu varsayılan
+olarak `cnn3mb_zor2` modelini ve `configs/tum_hava.yaml` ayarını (görüş uyarlaması açık) kullanır; temiz hava ayarı için `--run models/cnn3mb --config configs/default.yaml`.
 
 ```powershell
 python tests/test_synthetic.py                                      # yapay gökyüzü videosunda duman testi
@@ -250,7 +294,7 @@ python scripts/gcs.py                       # ya da yki.bat'a çift tıklayın; 
 python scripts/gcs.py --input video.mp4
 python scripts/gcs.py --camera 0 --hfov 62  # web kamerası; yatay görüş açısı verilirse azimut / yükseliş gösterilir
 python scripts/gcs.py --input "rtsp://kullanici:sifre@192.168.1.10:554/stream1"   # ya da arayüzde "IP kamera"
-python scripts/gcs.py --hybrid              # melez mod: bizim sistem + YOLO11n (runs/yolo/yolo11n_hava, ultralytics gerekir)
+python scripts/gcs.py --hybrid              # melez mod (ya da yki_melez.bat); ultralytics ve runs/yolo/yolo11n_gercek_1280 gerekir
 ```
 
 Aynı tespit hattının üstüne izleme ekranı: onaylanan tespitlere kalıcı numara (HEDEF-1, HEDEF-2, ...) ve iz kuyruğu,
@@ -269,6 +313,9 @@ parçacığında yapılır ve yalnız en son kare işlenir: tespit kamera hızı
 adı / şifre ekranda ve olay günlüğünde gösterilmez. (Gerçek bir IP kamerayla denenmedi; akış yolu yerel HTTP akışıyla
 sınandı.)
 
+Melez modda ilk karede YOLO11n'nin yüklenmesi 2–5 sn sürebilir. Daha az yanlış alarm isteniyorsa önceki, daha temkinli ayar:
+`python scripts/gcs.py --hybrid --yolo-conf 0.35 --temporal 3/5`.
+
 Bu bir sunum arayüzüdür, sahada denenmiş bir savunma sistemi değildir. Konumlar görüntü pikseli cinsindendir; azimut /
 yükseliş yalnız `--hfov` ile ve kamera eksenine göre yaklaşık olarak hesaplanır; mesafe ve coğrafi konum hesaplanmaz.
 
@@ -281,6 +328,11 @@ Veri setleri depoya eklenmez; aşağıdaki klasörlere indirilir.
 | [DUT Anti-UAV](https://github.com/wangdongdut/DUT-Anti-UAV) | Apache-2.0 | `data/raw/dut/{detection,tracking}` | drone (tespit: 10.000 görüntü, takip: 20 video) |
 | [FBD-SV-2024](https://figshare.com/articles/dataset/FBD-SV-2024/27377595) (Sun vd.) | CC BY 4.0 | `data/raw/fbd_sv/FBD-SV-2024` | kuş videoları (drone yok) |
 | [Drone vs. Bird, Mendeley Data](https://data.mendeley.com/datasets/6ghdz52pd7/5) (Srivastav vd.) | CC BY 4.0 | `data/raw/mendeley/Dataset` | gökyüzünde kuş ve drone (yalnız valid/test) |
+| [Anti-UAV300](https://github.com/ZhaoJ9014/Anti-UAV) (Jiang vd.), RGB yarısı | MIT | `data/raw/antiuav` | gerçek gece / gündüz drone videoları (YOLO11n eğitimi, ayrı test bölümü) |
+| [FRED](https://miccunifi.github.io/FRED) (Magrini vd.), seçilen diziler | Apache-2.0 | `data/raw/fred` | gece / yağmur kareleri (YOLO11n eğitimi, ayrı test dizileri) |
+| [Halmstad](https://doi.org/10.1016/j.dib.2021.107521) (Svanström vd.) | serbest kullanım | `data/raw/halmstad` | uçak / helikopter: "drone yok" örneği |
+| Pexels kuş, ağaç ve cam videoları (20 adet) | Pexels lisansı (yeniden dağıtılamaz) | `data/raw/negatif_web` | zor negatif eğitimi, ayar ve kuş testi |
+| Kendi oda kayıtları (`scripts/record_camera.py`) | paylaşılmaz | `data/raw/negatif` | zor negatif eğitimi |
 | Pexels videoları (7 adet, bağlantılar `data/raw/pexels/KAYNAKLAR.md` ve deney notlarında) | [Pexels lisansı](https://www.pexels.com/license/) (yeniden dağıtılamaz) | `data/raw/pexels` | etiketsiz gerçek gece / akşam / bulutlu videolar, nitel test |
 
 ## Deneyleri yeniden üretme
@@ -346,6 +398,16 @@ python scripts/eval_e2e.py --system ours --run models/cnn3mb_tumhava --config co
 python scripts/eval_e2e.py --system ours --run models/cnn3mb_tumhava --config configs/tum_hava.yaml --sets dut mendeley --tag tumhava_v4
 python scripts/eval_weather.py --system hybrid --run models/cnn3mb_tumhava --config configs/tum_hava.yaml --weights runs/yolo/yolo11n_hava/weights/best.pt --ours-only-min 0.9 --tag hybrid09_v4
 
+# Güncel melez: gerçek veri + 1280 piksel YOLO11n (project= tam yol verin)
+python scripts/make_yolo_real_dataset.py      # Anti-UAV300, FRED, Halmstad -> data/yolo_gercek
+# data/yolo_gercek_tum.yaml elle yazılır; içeriği deney notlarında "Gerçek veriyle ve 1280 piksel girişle YOLO11n"
+yolo detect train data=data/yolo_gercek_tum.yaml model=yolo11n.pt imgsz=640 epochs=50 batch=32 project=<proje>/runs/yolo name=yolo11n_gercek
+yolo detect train data=data/yolo_gercek_tum.yaml model=runs/yolo/yolo11n_gercek/weights/best.pt imgsz=1280 epochs=20 batch=6 optimizer=SGD lr0=0.002 warmup_epochs=1 close_mosaic=5 project=<proje>/runs/yolo name=yolo11n_gercek_1280
+python scripts/eval_weather.py --system hybrid --run models/cnn3mb_zor2 --config configs/tum_hava.yaml --weights runs/yolo/yolo11n_gercek_1280/weights/best.pt --yolo-imgsz 1280 --yolo-conf 0.25 --temporal 2/5 --ours-only-min 0.7 --static-filter 25/5 --flock det:4 --night-mover 25/5 --max-area 0.2 --gate bizim:0.005 --second-look 320:0.5 --tag guncel
+python scripts/eval_e2e.py --system hybrid --run models/cnn3mb_zor2 --config configs/tum_hava.yaml --weights runs/yolo/yolo11n_gercek_1280/weights/best.pt --yolo-imgsz 1280 --conf 0.25 --motion-min 0.75 --temporal 2/5 --ours-only-min 0.7 --static-filter 25/5 --flock det:4 --night-mover 25/5 --max-area 0.2 --gate bizim:0.005 --second-look 320:0.5 --sets dut mendeley trk fbd antiuav --tag guncel
+python scripts/tune_hybrid.py cache --weights runs/yolo/yolo11n_gercek_1280/weights/best.pt --imgsz 1280   # ayar verisi önbelleği, sonra: tune_hybrid.py grid
+python scripts/make_yolo_weak_dataset.py      # kullanılmayan kuş / yaprak / gece eğitiminin veri seti
+
 # Düşük kaliteli kamera (temiz + 5 bozulma x 3 şiddet + 2 profil) ve zayıf donanım hızı
 python scripts/eval_weather.py --run models/cnn3mb_tumhava --config configs/tum_hava.yaml --kinds kamera --tag kamera_ours
 python scripts/eval_weather.py --system yolo --weights runs/yolo/yolo11n_hava/weights/best.pt --kinds kamera --tag kamera_yolo_hava
@@ -362,7 +424,7 @@ python scripts/make_pipeline_figure.py --video video19 --frame 60
 
 ```
 configs/      ayar dosyaları (aday üretimi, CNN)
-models/       eğitilmiş CNN'ler: cnn3mb (temiz hava), cnn3mb_tumhava (kötü hava ince ayarı)
+models/       eğitilmiş CNN'ler: cnn3mb (temiz hava), cnn3mb_tumhava (kötü hava), cnn3mb_negatif ve cnn3mb_zor2 (zor örnekler)
 src/drone/    kütüphane kodu
   preprocess.py   gri ton, kontrast germe (histogram/CDF + LUT), Gauss
   candidates.py   gökyüzü maskesi, piramit top-hat / kare farkı, eşikleme, morfoloji, bağlı bileşenler
@@ -371,16 +433,22 @@ src/drone/    kütüphane kodu
   data.py         kırpıntı veri seti ve veri artırma
   model.py        hafif CNN (DroneNet)
   detector.py     uçtan uca dedektör, ONNX/OpenCV DNN çıkarımı, boyuta duyarlı birleştirme, hareket oranı koşulu
+  hybrid.py       melez mod: YOLO11n ile birleştirme, yanlış alarm kuralları
+  second_look.py  izlenen drone kaybolunca yakından ikinci bakış
+  parallel.py     kare içi eş zamanlı işler için ortak iş parçacığı havuzu
   temporal.py     zamansal doğrulama
   tracking.py     iz takibi, Kalman filtresi (sabit hız), hız / yön
   weather.py      yapay sis / gece / yağmur / kar (test ve veri artırma)
   camera.py       düşük kaliteli kamera benzetimi (JPEG, çözünürlük, bulanıklık, gürültü, kare hızı; test)
+  glass.py        cam arkası benzetimi (toz, damla, buğu, yansıma; test)
+  camera_motion.py kamera hareketi algılama (faz korelasyonu)
   visibility.py   görüş koşulu tahmini ve uyarlama (zamansal minimum, gece eşiği)
   datasets.py     DUT, FBD-SV-2024 okuyucuları
   evaluate.py     boyuta ve arka plana göre yakalama oranı
 scripts/      çalıştırılabilir betikler (veri hazırlama, eğitim, değerlendirme, demo)
 demo.bat      Windows'ta çift tıklayınca demo (dosya seçme penceresi)
 yki.bat       Windows'ta çift tıklayınca yer kontrol istasyonu arayüzü (scripts/gcs.py)
+yki_melez.bat aynı arayüz, melez modda (YOLO11n ağırlıkları gerekir)
 docs/         deney notları ve grafikler
 tests/        duman testi
 data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
@@ -398,6 +466,7 @@ data/, runs/, outputs/   veri, eğitim çıktıları, sonuçlar (git'e eklenmez)
 | Top-hat, black-hat, açma, kapama, bağlı bileşenler | 11 |
 | Görüntü piramidi | 12 |
 | Kalman filtresi ile iz takibi (sabit hız modeli) | ders dışı ek |
+| Kamera hareketi algılama (faz korelasyonu) | ders dışı ek |
 | Zamansal minimum (kar / yağmur), gürültü tahmini (Immerkær filtresi), atmosferik saçılma modeli (yapay sis) | 7–8, 11 |
 | Kamera benzetimi: yeniden örnekleme (INTER_AREA), hareket bulanıklığı çekirdeğiyle evrişim, Gauss gürültüsü; JPEG sıkıştırma | 3, 7–8; JPEG ders dışı |
 | Hafif CNN, dropout, veri artırma, erken durdurma | Derin Öğrenmeye Giriş |

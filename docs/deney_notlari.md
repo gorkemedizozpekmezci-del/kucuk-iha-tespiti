@@ -1,5 +1,9 @@
 # Deney Notları
 
+> **Okuma sırası:** bölümler yapılış sırasındadır; eski bölümlerdeki "nihai" o günkü durumdur. Güncel ayar ve sonuçlar:
+> "Güncel melez sonuçları (25 Aralık)". DUT'un eğitim ve test sahneleri kısmen ortaktır: "Eğitim ve test sahnelerinin
+> örtüşmesi (DUT)".
+
 ## Veri seti istatistikleri (DUT Anti-UAV)
 
 | Bölüm | Görüntü | Kutu | <16 px | 16–32 | 32–64 | ≥64 |
@@ -973,14 +977,194 @@ Sınırlar: bozulmalar yapay; gerçek bir güvenlik kamerası ya da web kameras�
 ölçülmedi. JPEG, H.264'ün yalnız kare içi bloklanmasına yaklaşıyor (kareler arası tahmin hataları, hareketli bölgede
 bulanıklaşma benzetilmedi). Kamera hızı ve donanım sonuçları tek bir dizüstü bilgisayarda.
 
+## Yanlış alarmı azaltma: zor örnekler ve kurallar (6–17 Aralık)
+
+Melezin fazladan alarmlarının çoğu bizim CNN'in tek başına verdiği tespitlerden, kalanı YOLO11n'nin sabit nesnelere ve
+kuş sürülerine verdiği kutulardan geliyordu.
+
+**CNN'in iki tur ince ayarı.** Oda ve yüz kayıtlarında CNN gözbebeğini drone sanıyordu (arka plan sınıfı yalnız dış
+mekândandı): oda kayıtlarından zor negatif kırpıntılarla `models/cnn3mb_negatif` eğitildi. Sonra eğitim görüntülerindeki
+yanlış alarmlar (~3.800 zor negatif, `scripts/mine_hard_negatives.py`) ve ikinci turda kaçırılan drone'lar (1.704 drone,
+631 arka plan kırpıntısı) eklenerek `models/cnn3mb_zor2` elde edildi. Demo ve yer kontrol istasyonunun varsayılanı budur.
+Bedeli: kırpıntı testinde drone F1 0,905'ten 0,819'a düştü (en çok Mendeley'in yakın çekim drone'larında; melezde
+bunları YOLO11n buluyor); H3 sonucu ilk model (`cnn3mb`) içindir.
+
+**Kurallar** (`src/drone/hybrid.py`; hepsi melezde, ayar verisinde seçildi, sonuçlar test verisinde):
+
+| Kural | Ne yapar | Etki |
+|---|---|---|
+| Kamera hareketi algılama (`camera_motion.py`) | faz korelasyonu; kamera dönerken kare farkı adayları ve yalnız-bizim tespitler kapanır | hareketli kamerada YA 0,259 → 0,022 / kare |
+| `StaticFilter` 25/5 | yalnız YOLO'nun bulduğu, son 25 karede 5 kez aynı yerde görülen, içi hareketsiz kutu düşer | takip + FBD YA 0,121 → 0,067, duyarlılık aynı |
+| `FlockFilter` det:4 | karede hareket elemesini geçen ≥ 4 aday varsa yalnız-bizim tespitler düşer | kuş videolarında alarmlı kare %13,1 → %3,3 |
+| `NightMoverFilter` 25/5 | gecede eşik altında kalan ama yer değiştiren bizim tespitler eklenir | hafif gece, karmaşık 0,607 → 0,646; YA 0,045 → 0,049 |
+| Dev kutu sınırı (`max_area` 0,2) | karenin %20'sinden büyük YOLO kutusu atılır (dikey çekimde dallar) | kuş videolarında %5,3 → %1,1; Mendeley 0,973 → 0,926 |
+| Aday kutu sınırı (`max_box_frac` 0,25) | karenin %25'inden büyük aday bileşeni atılır | yağmur çizgisi ağından doğan tam kare kutular gider |
+
+Sürü kuralının sınırı: aynı karede 4 ya da daha çok drone varsa bizim bulduklarımız da düşer (böyle veri olmadığı için ölçülemedi).
+
+**Cam arkasından çekim** benzetimi (`src/drone/glass.py`: toz, damla, buğu, yansıma): camdaki leke YOLO11n'de uzak drone gibi
+görünüyor (yoğun tozda YA 1,26 / kare); bizim sistem kare farkı sayesinde etkilenmiyor (0,20). `StaticFilter` bunun için de gerekli.
+
+**Kullanılmayan deneme: CNN'e yağmur negatifi öğretmek** (3 deneme). En hafifinde yağmur alarmı neredeyse sıfırlandı ama Mendeley
+YA 0,182 → 0,510, temiz havada karmaşık arka plan duyarlılığı 0,846 → 0,798. 64×64 kırpıntıda yağmur çizgisi parçası ile uzak
+drone ayırt edilemiyor.
+
+## Gerçek veriyle ve 1280 piksel girişle YOLO11n (17 Aralık)
+
+Yapay gece gerçek geceyi temsil etmediği için YOLO11n'ye gerçek veri eklendi (`scripts/make_yolo_real_dataset.py`): Anti-UAV300
+RGB (gündüz ve gece), FRED'in gece / yağmur dizileri, Halmstad'ın uçak ve helikopter videoları (boş etiketli "drone yok" örneği).
+13.035 eğitim, 4.310 doğrulama görüntüsü; Anti-UAV test (3.372) ve FRED test (1.697) bölümleri eğitime girmedi. Önce 640 pikselde 50
+epoch (`yolo11n_gercek`), sonra 1280 pikselde 20 epoch ince ayar (`yolo11n_gercek_1280`): uzak drone küçültmede kaybolmasın diye.
+
+Veri listesi `data/yolo_gercek_tum.yaml` elle yazılır (`data/` depoda yok); sınıflar 0 drone, 1 bird. `train`: `yolo_hava`, `yolo_negatif`,
+`yolo_kus` (üç kez yazılır, az örnekli olduğu için) ve `yolo_gercek` klasörlerinin `images/train`'i; `val`: aynı dört klasörün `images/val`'i.
+İlk üçü `make_yolo_weather_dataset.py`, `make_yolo_negative_dataset.py` ve `make_yolo_bird_dataset.py` ile üretilir.
+
+Ayar verisinde (aynı kurallar, güven 0,25, onay 3/5):
+
+| YOLO11n girişi | Yapay hava, duyarlılık | Karmaşık | YA / kare | Anti-UAV gece / gündüz |
+|---|---|---|---|---|
+| 640 | 0,872 | 0,787 | 0,072 | **0,965** / 0,940 |
+| **1280 (seçilen)** | **0,921** | **0,867** | 0,079 | 0,960 / 0,939 |
+
+Denenip kullanılmayanlar: 640 ve 1280 modellerini birlikte çalıştırmak (`DualYolo`), modeli kendi hatalı örneklerinin ağırlığını
+artırarak eğitmek (`scripts/make_yolo_hard_examples.py`; YA düştü ama Mendeley duyarlılığı 0,926 → 0,887).
+
+## Yakalama odaklı ayar (19 Aralık)
+
+Hocanın "önemli olan yakalaması" yorumu üzerine drone'u daha sık ve daha erken yakalamak hedeflendi: YOLO11n güveni 0,35 → 0,25, zamansal
+onay 3/5 → 2/5. Yanlış alarm kaynağına göre ayrıldı: yalnız bizim bulduğumuz, karenin %5'inden büyük kutularda 258 yanlış alarma
+karşı 2 isabet vardı. Bunları atan **düşük güven kapısı** (`LowConfGate`, `bizim:0.05`) eklendi.
+
+| Küme (test) | Güven 0,35, onay 3/5 | Güven 0,25, onay 2/5, kapı |
+|---|---|---|
+| Takip + FBD: duyarlılık / YA kare | 0,896 / 0,045 | 0,929 / 0,140 |
+| FBD kuş videoları: drone alarmı / dk | 0 | 2,2 |
+| Hareketli kamera: duyarlılık / YA | 0,851 / 0,015 | 0,883 / 0,028 |
+| Anti-UAV gerçek gece / gündüz: duyarlılık | 0,845 / 0,877 | 0,899 / 0,908 |
+| FRED gündüz / karanlık (tek görüntü): duyarlılık | 0,360 / 0,258 | 0,432 / 0,328 |
+| İlk onay gecikmesi (ayar verisi) | 3,3 kare | 2,3 kare |
+
+## Yakından ikinci bakış (24 Aralık)
+
+`src/drone/second_look.py`: ayar verisinde kaçırılan karelerin üçte ikisinde drone son 10 kare içinde bulunmuştu, yani kopmalar kısa.
+İzlenen drone bir karede bulunamazsa beklendiği yerin çevresi (en az 320 piksel) kesilip büyütülerek YOLO'ya yeniden sorulur; kutu ancak
+drone gerçekten görülürse (güven ≥ 0,5) eklenir. Kuralların bilerek attığı nesneler geri getirilmez. Yapay hava ortalama duyarlılığı
+0,873 → 0,880 (YA 0,140 → 0,148), gerçek gece 0,899 → 0,903 (YA 0,026 → 0,044). Hiç bulunmamış drone'da ve tek görüntüde etkisi yoktur.
+
+## Yağış benzetimi, yağmur alarmı ve hız (24–25 Aralık)
+
+- **Benzetim hatası:** yağmur / kar yoğunluğu çözünürlüğe bağlıydı; 720p kare 1080p'nin yaklaşık üçte biri kadar yağmur alıyordu.
+  Katman artık 1920 genişlikte çizilip kareye ölçekleniyor (1080p çıktısı aynı). Ölçüm zorlaştı: yoğun yağmurda YA 0,237 → 0,286. Bu
+  tarihten önceki yapay yağmur / kar sayıları (yukarıdaki bölümler dahil) eski benzetimledir, sonrakilerle doğrudan karşılaştırılmaz.
+- **Kapı sınırı %5 → %0,5** (`bizim:0.005`): yan yana yağmur çizgileri tek büyük cisim sanılıyordu.
+
+| Küme (test) | Kapı 0,05 | Kapı 0,005 |
+|---|---|---|
+| Yoğun yağmur: duyarlılık / YA kare | 0,904 / 0,286 | 0,904 / 0,252 |
+| 13 koşul ortalaması | 0,880 / 0,155 | 0,880 / 0,152 |
+| DUT test (tek görüntü) | 0,932 / 0,135 | 0,931 / 0,105 |
+| Mendeley (yakın çekim) | 0,905 / 0,215 | 0,897 / 0,145 |
+
+  Yoğun yağmurda kalan 277 yanlış alarmın 193'ü video16'da (görüntü kenarındaki sabit nesne), 73'ü video05'te (çoğu elde tutulan pervaneli cisim).
+- **Hız:** YOLO bizim hatla eş zamanlı çalışıyor, sıradaki kare arka planda hazırlanıyor (`src/drone/parallel.py`). Yer kontrol istasyonunda
+  melez 1080p videoda 13 → 22, 720p'de ~24 kare/sn (RTX 4060 dizüstü); 810 karede tespitler eskisiyle birebir aynı. İlk
+  karede YOLO'nun yüklenmesi 2–5 sn sürer.
+
+## Güncel melez sonuçları (25 Aralık)
+
+Ayar: `cnn3mb_zor2` + `yolo11n_gercek_1280`, güven 0,25, onay 2/5, kapı `bizim:0.005`, ikinci bakış `320:0.5`
+(`python scripts/gcs.py --hybrid` varsayılanı).
+
+| Küme (test) | Duyarlılık | Yanlış alarm |
+|---|---|---|
+| Takip videoları (6 video, 2100 kare) | 0,930 (IoU ≥ 0,5: 0,827) | 0,140 / kare |
+| Hareketli kamera, video01–04 / 05–08 | 0,760 / 0,975 | 0,012 / 0,041 / kare |
+| DUT test (tek görüntü) | 0,931 (IoU ≥ 0,5: 0,918) | 0,105 / görüntü |
+| Mendeley test (yakın çekim) | 0,897 | 0,145 / görüntü; 312 kuşun 0'ına drone dendi |
+| Anti-UAV gerçek gece / gündüz | 0,903 / 0,908 | 0,044 / 0,013 / kare |
+| FBD kuş videoları | – | 2,2 / dk |
+| Eğitime girmeyen 7 kuş videosu | – | karelerin %2,3'ü |
+
+Yapay hava (6 video, 1100 kare; duyarlılık, parantezde karmaşık arka plan):
+
+| Koşul | Hafif | Orta | Yoğun | YA / kare (hafif / orta / yoğun) |
+|---|---|---|---|---|
+| Temiz | 0,916 (0,872) | | | 0,121 |
+| Sis | 0,898 (0,880) | 0,863 (0,833) | 0,820 (0,791) | 0,115 / 0,101 / 0,145 |
+| Gece | 0,911 (0,796) | 0,872 (0,707) | 0,730 (0,498) | 0,168 / 0,269 / 0,208 |
+| Yağmur | 0,912 (0,798) | 0,911 (0,793) | 0,904 (0,776) | 0,105 / 0,147 / 0,252 |
+| Kar | 0,913 (0,798) | 0,904 (0,776) | 0,889 (0,754) | 0,102 / 0,119 / 0,117 |
+
+En zayıf koşullar: yoğun gece, yoğun sis, 32 pikselden küçük drone (video01–04'te 45 örnekte 0,467), dallar arasındaki kuşlar
+(`kustest_dallar`: karelerin %14,8'inde alarm) ve yağmurda sabit nesne alarmı.
+
+## Zayıf yönler için eğitim: kuş, yaprak, gece (25 Aralık, kullanılmadı)
+
+`scripts/make_yolo_weak_dataset.py`: 7.260 yeni görüntü (yapay havada kuş ~2.270, ağaç 1.932, gece / yağış altında karmaşık arka planlı
+drone ~3.060) ve unutmaya karşı temel setten 8.848 görüntü. `yolo11n_gercek_1280`'den başlayıp 1280 pikselde 12 epoch (2 saat). Ayrıca iki
+modelin ağırlıklarının ortalaması ("karışım", %50; oran drone içermeyen ayar videolarında, teste bakmadan seçildi) denendi.
+
+Eğitimle ortak sahnesi olmayan 7 video (01–06, 20), 13 hava koşulu:
+
+| | Şimdiki | Karışım | Yeni |
+|---|---|---|---|
+| Duyarlılık, ortalama (karmaşık) | **0,873** (0,763) | 0,863 (0,770) | 0,838 (**0,772**) |
+| YA / kare, ortalama | 0,038 | 0,032 | **0,029** |
+| Yoğun yağmur: duyarlılık / YA | 0,934 / 0,118 | **0,939** / 0,079 | 0,896 / **0,014** |
+| Orta gece: duyarlılık / YA | 0,832 / 0,058 | 0,847 / **0,048** | **0,871** / 0,062 |
+| Yoğun gece: duyarlılık / YA | 0,852 / **0,103** | 0,855 / 0,161 | **0,863** / 0,219 |
+| Yoğun sis: duyarlılık / YA | **0,727** / 0,048 | 0,694 / 0,008 | 0,671 / **0,004** |
+
+Diğer kümeler:
+
+| | Şimdiki | Karışım | Yeni |
+|---|---|---|---|
+| Takip videoları (6 video): duyarlılık / YA | 0,930 / 0,140 | **0,932** / 0,120 | 0,930 / **0,085** |
+| Video01–04, 16–32 piksellik drone (45 örnek) | **0,467** | 0,244 | 0,022 |
+| Mendeley duyarlılığı | **0,897** | 0,889 | 0,786 |
+| Anti-UAV gerçek gece duyarlılığı | 0,903 | 0,921 | **0,931** |
+| FBD kuş videoları, alarm / dk | **2,2** | 2,5 | 5,1 |
+| Eğitime girmeyen 7 kuş videosu, alarmlı kare | **%2,3** | %2,4 | %2,8 |
+
+- Yağmurda yanlış alarm ve gecede yakalama düzeldi; siste, uzaktaki küçük ve yakındaki büyük drone'da yakalama geriledi.
+- Kuş sorunu genellenmedi: eğitimdeki sürü videosunda alarm sıfırlandı (yoğun karda 3,06 → 0 / kare), görülmemiş kuş videolarında düzelme yok.
+- Yakalama öncelikli olduğu için **şimdiki model korundu.** Zor örneklerle yapılan önceki ince ayarlar da böyle sonuçlanmıştı:
+  bir koşul düzelirken başkası geriliyor. Olası nedenler (ayrıca sınanmadı): modelin küçüklüğü ve yeni görüntülerin aynı sahnelerin
+  yapay havalı kopyaları olması. Kazanç için daha büyük model ya da gerçekten yeni görüntü gerekir.
+
+## Eğitim ve test sahnelerinin örtüşmesi (DUT)
+
+Yeni modeli denetlerken fark edildi (25 Aralık): DUT'un tespit eğitim bölümü ile test verisi ayrı dosyalardır ama kısmen aynı
+**sahnelerden** gelir. Küçültülmüş gri görüntülerin korelasyonuyla ölçüldü:
+
+- Takip videoları **11–19** eğitim görüntüleriyle aynı yerde çekilmiş (en yüksek korelasyon ≥ 0,999, bazı kareler neredeyse aynı); 07 ve 08 benzer
+  (0,97). 01–06, 09, 10 ve 20'de böyle bir eşleşme yok. Yapay hava ve takip testindeki 6 videonun 3'ü (13, 16, 19) ve ayar videolarının
+  09 ile 10 dışındakiler ortak sahnelidir.
+- DUT'un resmi test bölümünde görüntülerin %67'si eğitimdeki bir görüntüyle ≥ 0,95 benzer.
+
+Bölümler veri setinin kendi bölümleridir ve karşılaştırılan sistemlerin hepsi aynı veriyle eğitildi; karşılaştırmalar yine geçerlidir, ama
+"test sahneleri hiç görülmedi" denemez. Sonuçlara etkisi:
+
+| DUT test (drone duyarlılığı) | Hepsi (2245) | Ortak sahne (1501) | Farklı sahne (744) |
+|---|---|---|---|
+| Bizim sistem (`cnn3mb`, H4) | 0,553 | 0,518 | 0,624 |
+| YOLO11n (temiz veri, H4) | 0,908 | 0,887 | 0,949 |
+| Melez (güncel) | 0,931 | 0,934 | 0,926 |
+
+Farklı sahnelerde sonuç düşmüyor; bizim sistem ve YOLO11n'de yüksek, çünkü oradaki drone'lar daha büyük. Güncel melezin yapay hava
+ortalaması da ortak sahnesiz 7 videoda 0,873, standart 6 videoda 0,880. Bu 7 videonun 6'sı hareketli kameralıdır, iki küme bu yüzden
+birebir karşılaştırılamaz. Örtüşme asıl **model seçiminde** yanıltıyor: yukarıdaki yeni model ayar videolarında 0,933 → 0,954
+görünürken ortak sahnesiz iki ayar videosunda değişmedi (0,961 → 0,962) ve görülmemiş 7 videoda geriledi. Bundan sonra model karşılaştırması
+01–06 ve 20 ile yapılmalıdır.
+
 ## Açık konular
 
-- Hareket koşulunda kamera hareketi telafisi (hareketli kamerada kalan alarmlar için).
-- Melezde bizim sistemin tek başına bulduğu tespitlerin yanlış alarmını hareket yönü / iz tutarlılığıyla azaltmak.
-- Kuş duyarlılığını artırmak (kaynak dengeli doğrulama, daha fazla gökyüzü kuşu).
-- Hareket kotasının getirdiği yanlış alarmı (sallanan ağaç, kuş) azaltmak: hareket yönü / tutarlılığı, kuş sınıfı eğitimi.
-- Gece: termal kamera ve termal veriyle (ör. Anti-UAV) eğitim; görünür ışıkta gerçek gece videosu için gece eşiğini
-  gerçek gece verisinde ayarlamak.
-- Kötü hava: gerçek yağmur / kar / sis videosunda doğrulama; yağış algılamasını gökyüzü bölgesinde iyileştirmek.
-- Düşük kaliteli kamera: gerçek güvenlik / web kamerası videosunda doğrulama; görüş modülünün gürültü ve JPEG
-  bloklanmasını yağış sanmasını önlemek; piksel ayarlarını 640 px işleme genişliği için ayrıca seçmek (zayıf donanım).
+- Daha büyük model (YOLO11s, 1280 piksel) ve gerçekten yeni görüntü: gece, yağış ve kuşlu ortamda çekilmiş gerçek videolar.
+- 25 Aralık hızlandırmasından sonra web kamerasıyla canlı deneme yapılmadı (canlı kaynak yolu yerel akışla sınandı); gerçek IP kamera hiç denenmedi.
+- Yağmurda görüntü kenarındaki sabit nesne alarmı; ağır gecede yanlış alarm; dallar arasındaki kuşlar.
+- Aynı anda çok sayıda drone: sürü kuralı bizim tespitleri düşürür, ölçülmedi.
+- Hareketli kamerada kare farkı için kamera hareketi telafisi (şimdi kare farkı kapatılıyor).
+- Gece için termal kamera ve termal veri.
+- Kötü hava ve düşük kaliteli kamera sonuçlarının gerçek videoda doğrulanması; görüş modülünün gürültü ve JPEG
+  bloklanmasını yağış sanmasını önlemek; 640 piksel işleme genişliği için ayrı ayar.
