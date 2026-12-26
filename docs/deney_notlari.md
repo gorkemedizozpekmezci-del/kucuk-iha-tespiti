@@ -1158,6 +1158,34 @@ birebir karşılaştırılamaz. Örtüşme asıl **model seçiminde** yanıltıy
 görünürken ortak sahnesiz iki ayar videosunda değişmedi (0,961 → 0,962) ve görülmemiş 7 videoda geriledi. Bundan sonra model karşılaştırması
 01–06 ve 20 ile yapılmalıdır.
 
+## Melezin parçaları tek başına (26 Aralık, final raporu için)
+
+Melezin kazancı birleştirmeden mi, daha iyi eğitilmiş YOLO11n'den mi geliyor? Güncel iki parça ayrı ayrı, aynı test verisinde, onay 2/5 ile ölçüldü.
+YOLO11n tek başına kuralsızdır (kutu sınırı yok). `eval_weather.py`'de `--system yolo` giriş boyutunu 640'a sabitliyordu; `--yolo-imgsz` ve
+`--yolo-conf` artık onda da geçerli (varsayılanlar aynı, eski sonuçlar değişmez).
+
+| Küme (test) | Bizim (`cnn3mb_zor2`) | YOLO11n 1280 | Melez |
+|---|---|---|---|
+| Takip videoları: duyarlılık / IoU ≥ 0,5 / YA kare | 0,861 / 0,732 / 0,064 | 0,899 / 0,796 / 0,278 | **0,930 / 0,827** / 0,140 |
+| DUT test (tek görüntü): duyarlılık / YA | 0,541 / 0,405 | **0,936 / 0,055** | 0,931 / 0,105 |
+| Mendeley: duyarlılık / YA; kuşa drone | – | **0,963 / 0,132**; 3 / 312 | 0,897 / 0,145; 0 / 312 |
+| Anti-UAV gece · gündüz: duyarlılık / YA | – | 0,900 / 0,026 · 0,905 / 0,009 | 0,903 / 0,044 · 0,908 / 0,013 |
+| FBD kuş videoları: drone alarmı / dk | 7,0 | **0** | 2,2 |
+
+Yapay hava (duyarlılık / YA kare; hafif · orta · yoğun):
+
+| Koşul | YOLO11n 1280 | Melez |
+|---|---|---|
+| Temiz | 0,886 / 0,165 | 0,916 / 0,121 |
+| Sis 1 · 2 · 3 | 0,865 / 0,158 · 0,845 / 0,151 · 0,805 / 0,193 | 0,898 / 0,115 · 0,863 / 0,101 · 0,820 / 0,145 |
+| Gece 1 · 2 · 3 | 0,893 / 0,177 · 0,863 / 0,258 · 0,723 / 0,197 | 0,911 / 0,168 · 0,872 / 0,269 · 0,730 / 0,208 |
+| Yağmur 1 · 2 · 3 | 0,911 / 0,180 · 0,905 / 0,198 · 0,889 / 0,231 | 0,912 / 0,105 · 0,911 / 0,147 · 0,904 / 0,252 |
+| Kar 1 · 2 · 3 | 0,901 / 0,154 · 0,890 / 0,144 · 0,850 / 0,139 | 0,913 / 0,102 · 0,904 / 0,119 · 0,889 / 0,117 |
+| **Ortalama (13 koşul)** | 0,864 / 0,180 | **0,880 / 0,151** |
+
+- Videoda birleştirme yakalamayı artırıp yanlış alarmı yarıya indiriyor. Tek görüntüde ve Anti-UAV'de katkısı yok (tek görüntüde YA artıyor): kazanç hareket bilgisinden.
+- Hız: bilgisayar pille çalışırken 640×480'de 17,2 FPS (`cnn3mb_zor2`, 4 iş parçacığı), yer kontrol istasyonunda melez 7–8 kare/sn. Sunumda prize takılmalı.
+
 ## Açık konular
 
 - Daha büyük model (YOLO11s, 1280 piksel) ve gerçekten yeni görüntü: gece, yağış ve kuşlu ortamda çekilmiş gerçek videolar.

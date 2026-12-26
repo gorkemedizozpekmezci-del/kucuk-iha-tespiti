@@ -149,13 +149,14 @@ class Yolo:
     def __init__(self, args):
         from ultralytics import YOLO
         self.model, self.device = YOLO(args.weights), args.device
-        self.name = f"YOLO11n ({Path(args.weights).parent.parent.name})"
+        self.imgsz, self.conf = args.yolo_imgsz, args.yolo_conf
+        self.name = f"YOLO11n ({Path(args.weights).parent.parent.name}, giriş {self.imgsz} px, conf {self.conf})"
 
     def reset(self):
         pass
 
     def __call__(self, frame):
-        r = self.model.predict(frame, imgsz=640, conf=0.25, device=self.device, verbose=False)[0]
+        r = self.model.predict(frame, imgsz=self.imgsz, conf=self.conf, device=self.device, verbose=False)[0]
         out = [((int(x1), int(y1), int(x2 - x1), int(y2 - y1)), float(s))
                for (x1, y1, x2, y2), c, s in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.cls.cpu().numpy(),
                                                  r.boxes.conf.cpu().numpy()) if int(c) == 0]
@@ -235,8 +236,8 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--weights", default=str(ROOT / "runs" / "yolo" / "yolo11n_hava_kus" / "weights" / "best.pt"))
     ap.add_argument("--device", default="0")
-    ap.add_argument("--yolo-conf", type=float, default=0.25, help="melez: YOLO11n güven eşiği")
-    ap.add_argument("--yolo-imgsz", type=int, default=640, help="melez: YOLO11n giriş boyutu (piksel, uzun kenar)")
+    ap.add_argument("--yolo-conf", type=float, default=0.25, help="YOLO11n güven eşiği (yolo ve melez)")
+    ap.add_argument("--yolo-imgsz", type=int, default=640, help="YOLO11n giriş boyutu (yolo ve melez; piksel, uzun kenar)")
     ap.add_argument("--bird-margin", type=float, default=None,
                     help="melez: aynı nesnede kuş güveni ≥ drone güveni - pay ise drone kutusunu at (boş = kapalı)")
     ap.add_argument("--yolo-cond", default="", help="melez: koşula göre YOLO ağırlığı, ör. yagis=yol,sis=yol (boş = kapalı)")
